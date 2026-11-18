@@ -1,7 +1,7 @@
 import { defaultPersona } from './assistant-context.mjs';
 import { readPersona, personaText, readLorebook, voiceId } from './imports.mjs';
 
-export const customizationHelp = `/persona-import <file>  Preview a Markdown personality
+export const customizationHelp = `/persona-import <file>  Preview a Markdown or JSON personality
 /persona-activate       Activate the previewed personality
 /voice-id [id]          View or set the saved ElevenLabs voice ID
 /lorebook-import <file> Preview a JSON lorebook
@@ -21,23 +21,39 @@ export function customizationCommands(store, cwd, sessionId, print) {
   let personaPreview;
   let bookPreview;
 
+  function activatePersona({ name = '', instructions, voiceId: voice }) {
+    store.transaction(() => {
+      store.set('workspacePersona', instructions);
+      store.set('workspacePersonaName', name);
+      if (voice !== undefined) store.set('voiceId', voice);
+    });
+  }
+
   return function command(name, value) {
     switch (name) {
-      case 'identity':
+      case 'identity': {
         if (value) {
-          store.set('workspacePersona', personaText(value));
+          activatePersona({ instructions: personaText(value) });
           personaPreview = undefined;
         }
-        print(store.get('workspacePersona') || defaultPersona);
+        const profile = store.get('workspacePersonaName');
+        print([profile && `Echo · Active profile: ${profile}`, store.get('workspacePersona') || defaultPersona]
+          .filter(Boolean).join('\n\n'));
         break;
+      }
       case 'persona-import':
         personaPreview = undefined;
         personaPreview = readPersona(cwd, value);
-        print(`Personality preview\n\n${personaPreview}\n\nRun /persona-activate to apply.`);
+        print([
+          personaPreview.name ? `Personality preview · ${personaPreview.name}` : 'Personality preview',
+          personaPreview.instructions,
+          personaPreview.voiceId && `Saved voice on activation: ${personaPreview.voiceId}`,
+          'Run /persona-activate to apply.',
+        ].filter(Boolean).join('\n\n'));
         break;
       case 'persona-activate':
         if (value || personaPreview === undefined) throw Error('Preview a personality with /persona-import, then run /persona-activate.');
-        store.set('workspacePersona', personaPreview);
+        activatePersona(personaPreview);
         personaPreview = undefined;
         print('Personality activated.');
         break;

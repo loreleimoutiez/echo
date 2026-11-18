@@ -33,6 +33,7 @@ export class Codex extends EventEmitter {
     try{await this.ready}catch(e){this.ready=null;this.child?.kill();throw e}
   }
   handle(m){
+    if(!m||typeof m!=='object')return;
     if(m.id!==undefined&&m.method){
       // Fail closed for interactive tool/approval requests until the TUI supports them.
       this.send({id:m.id,error:{code:-32601,message:'Echo est en lecture seule ; cette interaction est indisponible.'}});return;
@@ -80,5 +81,5 @@ export class Codex extends EventEmitter {
     do{const page=await this.rpc('thread/items/list',{threadId,limit:100,sortDirection:'asc',...(cursor?{cursor}:{})});items.push(...page.data.map(entry=>entry.item));cursor=page.nextCursor;}while(cursor);
     return items.filter(i=>i.type==='userMessage'||i.type==='agentMessage').map(i=>({id:i.id,role:i.type==='userMessage'?'user':'assistant',text:i.type==='userMessage'?i.content.filter(c=>c.type==='text').map(c=>c.text).join('\n'):i.text}));
   }
-  close(){this.closing=true;this.finish(Error('Echo fermé.'));for(const p of this.pending.values())p.reject(Error('Echo fermé.'));this.pending.clear();this.child?.kill();this.ready=null;}
+  close(signal){this.closing=true;this.finish(Error('Echo fermé.'));for(const p of this.pending.values())p.reject(Error('Echo fermé.'));this.pending.clear();this.child?.kill(signal);this.ready=null;}
 }

@@ -165,7 +165,7 @@ console.log('Workflow ID: a');
   const assistant = new URL('../src/assistant.mjs', import.meta.url).href;
   const loader = `
     export function resolve(specifier, context, next) {
-      if (specifier === './audio.mjs') return { url: 'data:text/javascript,export class Audio { async close() {} }', shortCircuit: true };
+      if (specifier === './audio.mjs') return { url: 'data:text/javascript,export class Audio { stopPlayback() {} async close() {} }', shortCircuit: true };
       return next(specifier, context);
     }
   `;

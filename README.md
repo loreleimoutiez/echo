@@ -72,7 +72,18 @@ Editing uses the executable named by `VISUAL`, then `EDITOR`, or defaults to `vi
 
 ## Personality and lorebooks
 
-Use `/identity` to view Echo's active working style or `/identity <text>` to edit it directly. For multiline Markdown, run `/persona-import <file.md>` to preview it, then `/persona-activate` to save and use the preview across projects. Personality files may contain up to 4,000 characters and 16,000 UTF-8 bytes.
+Use `/identity` to view the active profile name and instructions or `/identity <text>` to set an unnamed working style. Run `/persona-import <file>` to preview a Markdown (`.md` or `.markdown`) or versioned JSON profile. Run `/persona-activate` to apply that preview across projects. Echo keeps its identity and uses the profile to shape how it collaborates and speaks.
+
+```json
+{
+  "version": 1,
+  "name": "Design partner",
+  "instructions": "Explain tradeoffs.\nAsk one concrete question when a decision is unclear.",
+  "voiceId": "wRg6MnqerUps840Fs1R2"
+}
+```
+
+Version 1 requires a single-line name of up to 120 characters and instructions of up to 4,000 characters. Each file must be valid UTF-8 and at most 16,000 bytes. The optional `voiceId` accepts up to 128 letters, digits, underscores, or hyphens. Activation saves the name, instructions, and supplied voice together. If you omit `voiceId`, import Markdown, or edit the style directly, Echo keeps the saved voice.
 
 Run `/lorebook-import <file.json>` to preview a UTF-8 JSON lorebook and `/lorebook-activate` to save and enable its entries. Paths are relative to the chat's project directory and may contain spaces. Absolute paths also work. Previews last for the current chat process, and activation uses the version you previewed.
 
@@ -100,6 +111,12 @@ Use `"project"` to limit a book to the current directory or `"personal"` to make
 Set `ELEVENLABS_API_KEY` in the environment or in a local `.env.local` file. Optionally set `ELEVENLABS_VOICE_ID` to choose a different voice. Install `ffplay` for playback.
 
 Use `/voice-id` to view the saved voice ID or `/voice-id <id>` to update it. If set, `ELEVENLABS_VOICE_ID` takes precedence during playback. Use `/speak` to play the latest response or `/voice` to toggle automatic playback. ElevenLabs receives the reply text when playback is requested.
+
+The Echo tab shows a small ripple in the tmux status bar while ffplay is playing a reply. Press Ctrl-C to cancel playback.
+
+## Codex usage
+
+The Echo tab shows the remaining percentage for the Codex usage window closest to its limit, alongside its duration. Echo checks when the tab opens and every five minutes using the Codex app server's account rate-limit read. Use `/quota` to refresh and show all available windows, including from chat outside tmux. The indicator shows “Codex quota unavailable” if Echo cannot obtain valid window data.
 
 ## How AWF fits
 

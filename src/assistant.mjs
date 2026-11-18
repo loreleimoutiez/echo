@@ -10,6 +10,7 @@ import { contextFor, serializeContext } from './assistant-context.mjs';
 import { customizationCommands, customizationHelp } from './chat-customization.mjs';
 import { handoffCommands, handoffHelp } from './handoff.mjs';
 import { Audio } from './audio.mjs';
+import { createPresence } from './presence.mjs';
 import { DEFAULT_IDENTITY, DEFAULT_PROFILE, Store } from './store.mjs';
 
 const execute = promisify(execFile);
@@ -37,6 +38,7 @@ ${customizationHelp}
 ${handoffHelp}
 /speak                 Play the last Echo reply using ElevenLabs
 /voice                 Toggle automatic voice playback
+/quota                 Refresh and show Codex usage windows
 /quit                  Close this chat tab
 
 Ctrl-b t opens a shell, Ctrl-b Shift-c opens Codex, Ctrl-b e opens Echo,
@@ -112,7 +114,6 @@ export async function chat() {
     const saved = store.get(previous);
     if (!store.get(key) && saved && saved !== previousDefault) store.set(key, saved);
   }
-  const audio = new Audio(store);
   const id = `workspace-${createHash('sha256').update(cwd).digest('hex')}`;
   store.session(id, 'Echo', cwd);
   const customize = customizationCommands(store, cwd, id, print);
@@ -120,7 +121,22 @@ export async function chat() {
   let capture;
   let turn;
   const input = createInterface({ input: process.stdin, output: process.stdout, prompt: 'You › ' });
-  input.on('SIGINT', () => turn ? turn.abort() : input.close());
+  const presence = createPresence();
+  const audio = new Audio(store, { onPlayback: presence.playback });
+  function shutdown() {
+    turn?.abort();
+    audio.stopPlayback();
+    void presence.close();
+    input.close();
+  }
+  const signals = ['SIGHUP', 'SIGINT', 'SIGTERM'];
+  for (const signal of signals) process.on(signal, shutdown);
+  if (process.stdin.isTTY) input.on('close', shutdown);
+  input.on('SIGINT', () => {
+    if (turn) turn.abort();
+    else if (audio.controller) audio.stopPlayback();
+    else input.close();
+  });
 
   const handoff = handoffCommands({
     cwd, print, input, tmux, findCodex,
@@ -147,6 +163,7 @@ export async function chat() {
     if (customize(name, value) || await handoff(name, value)) return true;
     switch (name) {
       case 'help': print(commands); break;
+      case 'quota': print(await presence.quota()); break;
       case 'history':
         for (const row of store.getMessages(id).slice(-14)) print(`${row.role === 'user' ? 'You' : 'Echo'} › ${row.text}`);
         break;
@@ -269,8 +286,13 @@ export async function chat() {
       input.prompt();
     }
   } finally {
+    input.off('close', shutdown);
     input.close();
-    await audio.close();
-    store.close();
+    try {
+      await Promise.all([audio.close(), presence.close()]);
+    } finally {
+      for (const signal of signals) process.off(signal, shutdown);
+      store.close();
+    }
   }
 }

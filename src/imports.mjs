@@ -43,11 +43,25 @@ export function personaText(value) {
 }
 
 export function readPersona(cwd, filename) {
-  return personaText(localText(cwd, filename, ['.md', '.markdown'], 16_000));
+  const raw = localText(cwd, filename, ['.md', '.markdown', '.json'], 16_000);
+  if (path.extname(filename).toLowerCase() !== '.json') return { instructions: personaText(raw) };
+  let profile;
+  try {
+    profile = JSON.parse(raw);
+  } catch {
+    throw Error('The personality profile must be valid JSON.');
+  }
+  fields(profile, ['version', 'name', 'instructions', 'voiceId']);
+  if (profile.version !== 1) throw Error('The personality profile version must be 1.');
+  return {
+    name: boundedText(profile.name, 'Profile name', 120),
+    instructions: personaText(profile.instructions),
+    ...(Object.hasOwn(profile, 'voiceId') ? { voiceId: voiceId(profile.voiceId) } : {}),
+  };
 }
 
 export function voiceId(value) {
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(value)) throw Error('Enter a voice ID of up to 128 letters, digits, underscores, or hyphens.');
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(value)) throw Error('Enter a voice ID of up to 128 letters, digits, underscores, or hyphens.');
   return value;
 }
 

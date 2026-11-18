@@ -1,13 +1,23 @@
 import {spawn,spawnSync} from 'node:child_process';
 import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
+import { createInterface } from 'node:readline';
 import path from 'node:path';
 import {ElevenLabsClient} from '@elevenlabs/elevenlabs-js';
 export function available(command){return spawnSync('which',[command],{stdio:'ignore'}).status===0;}
 export function audioDoctor(){return {micro:available('ffmpeg'),player:available('ffplay'),key:!!process.env.ELEVENLABS_API_KEY};}
 function processDone(child){return new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});}
 export class Audio {
-  constructor(store){this.store=store;this.recording=null;this.playing=null;this.controller=null;this.generation=0;this.transcription=null;}
+  constructor(store, { onPlayback } = {}) {
+    this.store=store;this.recording=null;this.playing=null;this.controller=null;this.generation=0;this.transcription=null;
+    this.onPlayback = onPlayback;
+    this.playbackActive = false;
+  }
+  setPlaybackActive(active) {
+    if (this.playbackActive === active) return;
+    this.playbackActive = active;
+    this.onPlayback?.(active);
+  }
   client(){if(!process.env.ELEVENLABS_API_KEY)throw Error('Connexion ElevenLabs absente. Configurez .env.local.');return new ElevenLabsClient();}
   async startRecording({onSilence,onLimit,onFailure}={}){
     if(this.recording)throw Error('Le micro est déjà actif.');
@@ -50,11 +60,21 @@ export class Audio {
       if(generation!==this.generation)return;
       directory=await mkdtemp(path.join(tmpdir(),'echo-speech-'));const file=path.join(directory,'reply.mp3');await writeFile(file,bytes,{mode:0o600});
       if(generation!==this.generation)return;
-      const child=spawn('ffplay',['-nodisp','-autoexit','-loglevel','error',file],{stdio:'ignore'});this.playing=child;
+      const indicator = Boolean(this.onPlayback);
+      const child = spawn('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'error', ...(indicator ? ['-stats'] : []), file], {
+        stdio: indicator ? ['ignore', 'ignore', 'pipe'] : 'ignore',
+      });
+      this.playing = child;
+      if (indicator) {
+        // ffplay reports an audio clock after playback starts. Startup frames have no clock.
+        createInterface({ input: child.stderr }).on('line', line => {
+          if (generation === this.generation && /^\s*\d+\.\d+\s+M-A:/.test(line)) this.setPlaybackActive(true);
+        });
+      }
       const result=await processDone(child);if(generation===this.generation&&result.code!==0)throw Error('Lecture audio impossible. Vérifiez la sortie son.');
-    }catch(e){if(generation===this.generation)throw e;}finally{if(generation===this.generation){this.controller=null;this.playing=null;}if(directory)await rm(directory,{recursive:true,force:true});}
+    }catch(e){if(generation===this.generation)throw e;}finally{if(generation===this.generation){this.controller=null;this.playing=null;this.setPlaybackActive(false);}if(directory)await rm(directory,{recursive:true,force:true});}
   }
-  stopPlayback(){this.generation++;this.controller?.abort();this.controller=null;this.playing?.kill();this.playing=null;}
+  stopPlayback(){this.generation++;this.controller?.abort();this.controller=null;this.playing?.kill();this.playing=null;this.setPlaybackActive(false);}
   async cancelRecording(){this.transcription?.abort();const r=this.recording;this.recording=null;if(r){clearTimeout(r.timer);r.child.kill('SIGKILL');await r.done.catch(()=>{});await rm(r.directory,{recursive:true,force:true});}}
   async close(){this.stopPlayback();await this.cancelRecording();}
 }
