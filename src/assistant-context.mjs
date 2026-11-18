@@ -1,0 +1,71 @@
+import { activeCards, relevantMemories } from './context.mjs';
+
+export const defaultPersona = 'Be warm, candid, curious, and pragmatic. Think through tradeoffs with me and challenge assumptions when it helps. Match the depth of the task.';
+
+export function contextFor(store, session, message, capture) {
+  const history = store.getMessages(session.id).filter(row => row.status === 'completed').slice(-14);
+  return {
+    persona: (store.get('workspacePersona') || defaultPersona).slice(0, 4000),
+    userProfile: store.get('workspaceProfile').slice(0, 4000),
+    project: session.cwd,
+    productBrief: (store.card(`vision-${session.id}`)?.text || '').slice(0, 8000),
+    summary: session.summary.slice(0, 3000),
+    memories: relevantMemories(store.memories(session.cwd), message, 16)
+      .map(({ scope, text }) => ({ scope, text: text.slice(0, 800) })),
+    references: activeCards(store.cards(session.cwd), message)
+      .filter(card => card.id !== `vision-${session.id}`).slice(0, 4)
+      .map(({ title, text }) => ({ title, text: text.slice(0, 1500) })),
+    history: history.map(({ role, text }) => ({ role, text: text.slice(0, 1800) })),
+    terminalCapture: capture,
+    message,
+  };
+}
+
+// Leave headroom for the argument prefix and the rendered workflow prompt.
+const contextBudget = 100_000;
+const contextGuard = 110_000;
+
+export function serializeContext(context) {
+  const request = JSON.stringify(context);
+  if (Buffer.byteLength(request) <= contextBudget) return request;
+
+  const compact = {
+    ...context,
+    history: [...context.history],
+    references: [...context.references],
+    memories: [...context.memories],
+  };
+  for (const entries of [compact.history, compact.references, compact.memories]) {
+    while (entries.length > 0) {
+      if (entries === compact.history) entries.shift();
+      else entries.pop();
+      const payload = JSON.stringify(compact);
+      if (Buffer.byteLength(payload) <= contextBudget) return payload;
+    }
+  }
+
+  compact.terminalCapture = undefined;
+  for (const field of ['summary', 'userProfile', 'productBrief', 'persona', 'project']) {
+    if (Buffer.byteLength(JSON.stringify(compact)) <= contextBudget) break;
+    const value = compact[field];
+    compact[field] = '';
+    const available = contextBudget - Buffer.byteLength(JSON.stringify(compact));
+    if (available < 0) continue;
+
+    let bytes = 0;
+    let end = 0;
+    for (const character of value) {
+      bytes += Buffer.byteLength(JSON.stringify(character)) - 2;
+      if (bytes > available) break;
+      end += character.length;
+    }
+    compact[field] = value.slice(0, end);
+    break;
+  }
+
+  const payload = JSON.stringify(compact);
+  if (Buffer.byteLength(payload) > contextGuard) {
+    throw Error('The conversation context is too large. Shorten the message or project brief.');
+  }
+  return payload;
+}

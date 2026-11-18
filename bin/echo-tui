@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+echo_root="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)"
+export PATH="$echo_root/bin:$PATH"
+exec "${ECHO_NODE_BIN:-node}" --disable-warning=ExperimentalWarning "$echo_root/src/workspace.mjs" "$@"

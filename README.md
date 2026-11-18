@@ -1,0 +1,66 @@
+# Echo
+
+Echo is a terminal workspace and a long-term working partner. Talk with Echo about product direction, decisions, learning, or day-to-day work. Open native Codex and interactive shells in tabs alongside the conversation.
+
+## Start
+
+Install Node.js 22.13 or newer, npm, tmux 3.4 or newer, AWF, and the Codex CLI. Run `codex login` so the AWF provider can use your account. The workspace was verified with AWF v0.11.10-2-g62550c8.
+
+From this directory:
+
+```sh
+npm ci
+./start.sh
+```
+
+`npm start` launches the same workspace from the package directory. To make `echo-tui` available in your shell, add this project's `bin` directory to `PATH`. Keep the name `echo-tui` to avoid colliding with the shell's built-in `echo`.
+
+## Work with tabs
+
+Press Ctrl-b, release it, then press the listed key.
+
+| Key | Action |
+| --- | --- |
+| t | Open a shell in the active pane's directory |
+| Shift-c | Open native Codex in that directory |
+| e | Open the Echo conversation for that directory |
+| w | Choose a tab |
+| n / p | Go to the next or previous tab |
+| & | Close the current tab |
+| Shift-q | Close the workspace and all its tabs |
+
+From inside any shell tab, run the following commands to open tabs at specific paths. They also work from an ordinary shell outside Echo to start a workspace with that tab.
+
+```sh
+echo-tui shell ~/projects/example
+echo-tui codex ~/projects/example
+echo-tui assistant ~/projects/example
+```
+
+Each tab starts with your ordinary operating-system permissions. Use `sudo` interactively from a shell when needed. To resume a native Codex discussion, open a shell tab in the project and run `codex resume`. Echo's workspace closes its terminal processes when you exit. Echo's conversation and memory are available the next time you open the same directory.
+
+## Work with Echo
+
+Type a message in an Echo tab and press Enter. Use `/help` for the complete command list.
+
+- `/identity` edits Echo's working style. `/profile` records your goals and collaboration preferences across projects.
+- `/vision` records the product brief for the current directory. Use `/reference` to save project notes with optional activation keywords.
+- `/remember` saves a project fact. `/personal` saves a fact across projects. Echo can also propose durable memories from a conversation. Review them with `/memory`, correct them with `/edit`, and activate them with `/accept`. Use `/forget` to remove an entry from future memory retrieval.
+- `/history` displays recent messages. `/summary` displays or replaces the rolling conversation summary.
+- `/tabs` lists workspace tabs. `/capture <index>` includes recent terminal output in your next message.
+
+Projects are keyed by their starting directory. Open Echo from a consistent project root to keep its project history, brief, and memories together.
+
+## Voice
+
+Set `ELEVENLABS_API_KEY` in the environment or in a local `.env.local` file. Optionally set `ELEVENLABS_VOICE_ID` to choose a different voice. Install `ffplay` for playback.
+
+Use `/speak` to play the latest response or `/voice` to toggle automatic playback. ElevenLabs receives the reply text when playback is requested.
+
+## How AWF fits
+
+The [assistant workflow](workflows/assistant.yaml) runs a structured conversation turn through AWF's Codex provider. Each turn receives the persona, project brief, relevant approved memories, reference notes, summary, and recent messages. Echo displays the reply, updates the summary, and queues any proposed memories for review. Echo's provider runs with a read-only sandbox and a headless approval policy. Native Codex tabs use their normal CLI settings and history.
+
+When the serialized context grows too large, Echo removes older messages first, then trims other background context as needed. The current message is sent in full, and the persona and product brief take priority over older context. Saved history and memories stay available locally.
+
+Echo stores its transcript, preferences, summaries, and memories in the local SQLite database under `.data`. Set `ECHO_DATA_DIR` to use a different directory. Existing local memories, reference notes, custom identity, and voice settings are reused. The current chat opens a dedicated conversation for its directory. Per-turn AWF state is stored in a private temporary directory and removed at the end of each turn.

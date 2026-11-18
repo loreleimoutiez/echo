@@ -1,0 +1,23 @@
+{
+  "name": "echo-tui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "./start.sh",
+    "demo": "node --disable-warning=ExperimentalWarning src/main.mjs --demo",
+    "doctor": "node --disable-warning=ExperimentalWarning src/main.mjs --doctor",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "@elevenlabs/elevenlabs-js": "^2.78.0",
+    "blessed": "^0.1.81"
+  },
+  "version": "0.2.0",
+  "description": "Terminal workspace and persistent AI working partner",
+  "bin": {
+    "echo-tui": "./bin/echo-tui"
+  }
+}
