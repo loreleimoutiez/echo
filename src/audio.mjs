@@ -8,8 +8,9 @@ export function available(command){return spawnSync('which',[command],{stdio:'ig
 export function audioDoctor(){return {micro:available('ffmpeg'),player:available('ffplay'),key:!!process.env.ELEVENLABS_API_KEY};}
 function processDone(child){return new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});}
 export class Audio {
-  constructor(store, { onPlayback } = {}) {
-    this.store=store;this.recording=null;this.playing=null;this.controller=null;this.generation=0;this.transcription=null;
+  constructor(store, { onPlayback, english = false } = {}) {
+    this.store=store;this.recording=null;this.playing=null;this.controller=null;this.generation=0;
+    this.english = english;
     this.onPlayback = onPlayback;
     this.playbackActive = false;
   }
@@ -18,40 +19,135 @@ export class Audio {
     this.playbackActive = active;
     this.onPlayback?.(active);
   }
-  client(){if(!process.env.ELEVENLABS_API_KEY)throw Error('Connexion ElevenLabs absente. Configurez .env.local.');return new ElevenLabsClient();}
-  async startRecording({onSilence,onLimit,onFailure}={}){
-    if(this.recording)throw Error('Le micro est déjà actif.');
+  message(english, legacy) { return this.english ? english : legacy; }
+
+  client() {
+    if (!process.env.ELEVENLABS_API_KEY) {
+      throw Error(this.message('Set ELEVENLABS_API_KEY in the environment or .env.local.', 'Connexion ElevenLabs absente. Configurez .env.local.'));
+    }
+    return new ElevenLabsClient();
+  }
+
+  async startRecording({ onSilence, onLimit, onFailure } = {}) {
+    if (this.recording) throw Error(this.message('The microphone is already active.', 'Le micro est déjà actif.'));
     this.client();
-    if(!available('ffmpeg'))throw Error('ffmpeg est requis pour le micro.');
-    this.stopPlayback();const directory=await mkdtemp(path.join(tmpdir(),'echo-voice-'));const file=path.join(directory,'message.wav');
-    const child=spawn('ffmpeg',['-hide_banner','-loglevel',onSilence?'info':'error','-f','pulse','-i',process.env.ECHO_AUDIO_INPUT||'default',...(onSilence?['-af','silencedetect=noise=-40dB:d=1.5']:[]),'-t','120','-ac','1','-ar','16000','-y',file],{stdio:['pipe','ignore','pipe']});
-    let error='',triggered=false;
-    const r={child,directory,file,error:()=>error,done:processDone(child),timer:null};this.recording=r;
-    const trigger=callback=>{if(triggered||this.recording!==r)return;triggered=true;setImmediate(()=>{if(this.recording===r)callback?.();});};
-    child.stderr.on('data',data=>{error=(error+data.toString()).slice(-4000);const matches=[...data.toString().matchAll(/silence_start:\s*([\d.]+)/g)];if(matches.some(m=>Number(m[1])>.4))trigger(onSilence);});
-    r.timer=setTimeout(()=>trigger(onLimit),119000);
-    r.done.then(result=>{if(this.recording===r&&result.code!==0)trigger(()=>onFailure?.(Error(error||'Le micro ne répond pas.')));}).catch(e=>trigger(()=>onFailure?.(e)));
-    child.stdin.on('error',()=>{});
-    await new Promise(resolve=>setTimeout(resolve,150));
-    if(child.exitCode!==null){this.recording=null;clearTimeout(r.timer);await rm(directory,{recursive:true,force:true});throw Error(error||'Impossible de lancer le micro.');}
+    if (!available('ffmpeg')) throw Error(this.message('ffmpeg is required for microphone input.', 'ffmpeg est requis pour le micro.'));
+    this.stopPlayback();
+    const r = { controller: new AbortController(), error: '' };
+    this.recording = r;
+    try {
+      r.starting = mkdtemp(path.join(tmpdir(), 'echo-voice-'));
+      r.directory = await r.starting;
+      r.controller.signal.throwIfAborted();
+      r.file = path.join(r.directory, 'message.wav');
+      r.child = spawn('ffmpeg', [
+        '-hide_banner', '-loglevel', onSilence ? 'info' : 'error',
+        '-f', 'pulse', '-i', process.env.ECHO_AUDIO_INPUT || 'default',
+        ...(onSilence ? ['-af', 'silencedetect=noise=-40dB:d=1.5'] : []),
+        '-t', '120', '-ac', '1', '-ar', '16000', '-y', r.file,
+      ], { stdio: ['pipe', 'ignore', 'pipe'] });
+      r.done = processDone(r.child);
+      r.child.stdin.on('error', () => {});
+      r.child.stderr.on('data', data => { r.error = (r.error + data.toString()).slice(-4000); });
+      let triggered = false;
+      const trigger = callback => {
+        if (!callback || triggered || this.recording !== r || r.finishing) return;
+        triggered = true;
+        r.notification = setImmediate(() => {
+          if (this.recording === r && !r.finishing) callback();
+        });
+      };
+      if (onSilence) {
+        createInterface({ input: r.child.stderr }).on('line', line => {
+          const match = line.match(/silence_start:\s*([\d.]+)/);
+          if (match && Number(match[1]) > 0.4) trigger(onSilence);
+        });
+      }
+      r.timer = setTimeout(() => trigger(onLimit), 119000);
+      const exited = r.done.then(({ code }) => {
+        if (code !== 0) throw this.recordingError(r);
+        trigger(onLimit);
+      }, () => { throw this.recordingError(r); });
+      exited.catch(error => {
+        if (r.ready) trigger(() => onFailure?.(error));
+      });
+      await Promise.race([exited, new Promise(resolve => { r.opening = setTimeout(resolve, 150); })]);
+      r.controller.signal.throwIfAborted();
+      r.ready = true;
+    } catch (error) {
+      await this.releaseRecording(r);
+      throw error;
+    } finally {
+      clearTimeout(r.opening);
+    }
   }
-  async finishRecording(){
-    const r=this.recording;if(!r)throw Error('Aucun enregistrement en cours.');this.recording=null;clearTimeout(r.timer);
-    try{
-      if(r.child.exitCode===null&&r.child.stdin.writable)r.child.stdin.end('q\n');
-      const timer=setTimeout(()=>r.child.kill('SIGKILL'),4000);
-      let result;try{result=await r.done}finally{clearTimeout(timer)}
-      if(result.code!==0)throw Error('Enregistrement interrompu : '+r.error());
-      const bytes=await readFile(r.file);if(bytes.length<3300)throw Error('Message vocal trop court.');
-      this.transcription=new AbortController();
-      const data=await this.client().speechToText.convert({file:new File([bytes],'message.wav',{type:'audio/wav'}),modelId:this.store.get('transcriptionModel'),languageCode:'fr',tagAudioEvents:false},{abortSignal:this.transcription.signal,timeoutInSeconds:90,maxRetries:0});
-      if(!data.text?.trim())throw Error('Aucune parole reconnue.');return data.text.trim();
-    }finally{this.transcription=null;await rm(r.directory,{recursive:true,force:true});}
+
+  recordingError(r) {
+    const hint = this.message(
+      'Microphone capture failed. Check PulseAudio/PipeWire access, microphone permissions and ECHO_AUDIO_INPUT.',
+      'Impossible de lancer le micro.',
+    );
+    return Error(hint + (r.error.trim() ? '\n' + r.error.trim() : ''));
   }
+
+  async finishRecording({ languageCode = 'fr' } = {}) {
+    const r = this.recording;
+    if (!r || r.finishing) throw Error(this.message('There is no active recording.', 'Aucun enregistrement en cours.'));
+    clearTimeout(r.timer);
+    r.finishing = this.transcribe(r, languageCode);
+    try {
+      return await r.finishing;
+    } finally {
+      await this.releaseRecording(r);
+    }
+  }
+
+  async transcribe(r, languageCode) {
+    if (r.child.exitCode === null && r.child.stdin.writable) r.child.stdin.end('q\n');
+    const timer = setTimeout(() => r.child.kill('SIGKILL'), 4000);
+    let result;
+    try {
+      result = await r.done;
+    } finally {
+      clearTimeout(timer);
+    }
+    r.controller.signal.throwIfAborted();
+    if (result.code !== 0) throw this.recordingError(r);
+    const bytes = await readFile(r.file, { signal: r.controller.signal });
+    if (bytes.length < 3300) throw Error(this.message('Recording is too short.', 'Message vocal trop court.'));
+    r.controller.signal.throwIfAborted();
+    const data = await this.client().speechToText.convert({
+      file: new File([bytes], 'message.wav', { type: 'audio/wav' }),
+      modelId: this.store.get('transcriptionModel'),
+      ...(languageCode == null ? {} : { languageCode }),
+      tagAudioEvents: false,
+    }, { abortSignal: r.controller.signal, timeoutInSeconds: 90, maxRetries: 0 });
+    if (!data.text?.trim()) throw Error(this.message('No speech was recognized.', 'Aucune parole reconnue.'));
+    return data.text.trim();
+  }
+
+  releaseRecording(r) {
+    r.cleanup ??= (async () => {
+      clearTimeout(r.timer);
+      clearImmediate(r.notification);
+      const directory = await r.starting.catch(() => undefined);
+      if (directory) await rm(directory, { recursive: true, force: true });
+    })().finally(() => {
+      if (this.recording === r) this.recording = null;
+    });
+    return r.cleanup;
+  }
+
+  requirePlayback() {
+    if (!available('ffplay')) {
+      throw Error(this.message('ffplay is required for voice playback.', 'ffplay est requis pour lire la voix.'));
+    }
+  }
+
   async speak(text,{languageCode='fr'}={}){
     if(!text.trim())return;
-    if(text.length>10000)throw Error('Réponse trop longue pour une lecture unique (10000 caractères maximum).');
-    if(!available('ffplay'))throw Error('ffplay est requis pour lire la voix.');
+    if(text.length>10000)throw Error(this.message('Voice playback supports replies up to 10,000 characters.', 'Réponse trop longue pour une lecture unique (10000 caractères maximum).'));
+    this.requirePlayback();
     this.stopPlayback();const generation=this.generation;const controller=new AbortController();this.controller=controller;
     let directory;
     try{
@@ -71,10 +167,18 @@ export class Audio {
           if (generation === this.generation && /^\s*\d+\.\d+\s+M-A:/.test(line)) this.setPlaybackActive(true);
         });
       }
-      const result=await processDone(child);if(generation===this.generation&&result.code!==0)throw Error('Lecture audio impossible. Vérifiez la sortie son.');
+      const result=await processDone(child);if(generation===this.generation&&result.code!==0)throw Error(this.message('Voice playback failed. Check the audio output.', 'Lecture audio impossible. Vérifiez la sortie son.'));
     }catch(e){if(generation===this.generation)throw e;}finally{if(generation===this.generation){this.controller=null;this.playing=null;this.setPlaybackActive(false);}if(directory)await rm(directory,{recursive:true,force:true});}
   }
-  stopPlayback(){this.generation++;this.controller?.abort();this.controller=null;this.playing?.kill();this.playing=null;this.setPlaybackActive(false);}
-  async cancelRecording(){this.transcription?.abort();const r=this.recording;this.recording=null;if(r){clearTimeout(r.timer);r.child.kill('SIGKILL');await r.done.catch(()=>{});await rm(r.directory,{recursive:true,force:true});}}
+  stopPlayback(){this.generation++;this.controller?.abort();this.controller=null;this.playing?.kill('SIGKILL');this.playing=null;this.setPlaybackActive(false);}
+  async cancelRecording() {
+    const r = this.recording;
+    if (!r) return;
+    r.controller.abort();
+    r.child?.kill('SIGKILL');
+    await r.done?.catch(() => {});
+    await r.finishing?.catch(() => {});
+    await this.releaseRecording(r);
+  }
   async close(){this.stopPlayback();await this.cancelRecording();}
 }

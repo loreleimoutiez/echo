@@ -10,6 +10,10 @@ import { contextFor, serializeContext } from './assistant-context.mjs';
 import { customizationCommands, customizationHelp } from './chat-customization.mjs';
 import { handoffCommands, handoffHelp } from './handoff.mjs';
 import { createWorkspaceChatUI } from './workspace-chat-ui.mjs';
+import { createWorkspaceVoice } from './workspace-voice.mjs';
+import { systemDetails, systemInfo, systemSummary } from './system-info.mjs';
+import { isAccent, savedTheme, themes, tmuxThemeCommands } from './theme.mjs';
+import { confirmConversationReset, resetWarning, resetInstruction, workspaceTabArgs } from './workspace-controls.mjs';
 import { Audio } from './audio.mjs';
 import { createPresence } from './presence.mjs';
 import { DEFAULT_IDENTITY, DEFAULT_PROFILE, Store } from './store.mjs';
@@ -20,6 +24,7 @@ const controls = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 const printPlain = (text = '') => console.log(String(text).replace(controls, ''));
 const commands = `/help                  Show chat and workspace shortcuts
 /history               Show recent messages for this project
+/settings              Open Echo customization
 /identity [text]       View or set Echo's working style
 /profile [text]        View or set your goals and collaboration preferences
 /vision [text]         View or set this project's product brief
@@ -41,9 +46,23 @@ ${handoffHelp}
 /voice                 Toggle automatic voice playback
 /quota                 Refresh and show Codex usage windows
 /quit                  Close this chat tab
+/reset-conversations   Clear all Echo conversations after confirmation
+/system                Show disk, memory, and available temperatures
+/theme [name]          View or select a color theme
+/theme-accent [color]  View or set a custom hex accent
+/theme-invert          Swap the theme background and text colors
+/workspace             Open the workspace launcher (F5)
 
 Ctrl-b t opens a shell, Ctrl-b Shift-c opens Codex, Ctrl-b e opens Echo,
 and Ctrl-b w lists tabs. Use a shell to open tabs in other directories.`;
+
+const voiceHelp = `
+/mic                   Toggle microphone recording (F2)
+/mic-send              Record or stop and send dictation directly (F4)
+/call                  Start or stop simulated call mode (F3)
+F2 ends the current spoken turn during a call.
+Escape or Ctrl-C cancels voice activity. Enter sends an edited transcript.
+`;
 
 function findCodex() {
   const lookup = spawnSync('which', ['codex'], { encoding: 'utf8' });
@@ -168,6 +187,7 @@ export async function chat() {
     if (!store.get(key) && saved && saved !== previousDefault) store.set(key, saved);
   }
   const id = `workspace-${createHash('sha256').update(cwd).digest('hex')}`;
+  let generation = store.conversationGeneration();
   store.session(id, 'Echo', cwd);
   const messages = store.getMessages(id);
   let lastReply = messages.findLast(row => row.role === 'assistant')?.text;
@@ -179,24 +199,63 @@ export async function chat() {
     if (lifetime.signal.aborted) return;
     lifetime.abort();
     turn?.abort();
+    voice?.cancel();
     audio.stopPlayback();
     input.close();
     void presence.close();
   }
   function interrupt() {
+    if (voice?.cancel()) return;
     if (turn) turn.abort();
     else if (audio.controller) audio.stopPlayback();
     else shutdown();
   }
-  const ui = interactive ? createWorkspaceChatUI({ cwd, messages, commands, interrupt, shutdown }) : undefined;
-  const input = ui || createInterface({ input: process.stdin, output: process.stdout, prompt: 'You › ' });
-  const print = ui ? text => ui.append(text) : printPlain;
-  const customize = customizationCommands(store, cwd, id, print);
   const presence = createPresence({ autoQuota: provider === 'codex' });
-  const audio = new Audio(store, { onPlayback: active => {
+  const audio = new Audio(store, { english: interactive, onPlayback: active => {
     if (ui) ui.playback(active);
     presence.playback?.(active);
   } });
+  const voice = interactive ? createWorkspaceVoice({
+    audio,
+    status: value => ui.voiceStatus(value),
+    insert: value => ui.insertTranscript(value),
+    submit: (line, signal) => {
+      syncConversations();
+      return submit(line, signal);
+    },
+    autoVoice: () => store.get('autoVoice') === 'true',
+    report: error => print(error),
+  }) : undefined;
+  let palette = savedTheme(key => store.get(key));
+  function refreshTheme() {
+    const updated = savedTheme(key => store.get(key));
+    if (JSON.stringify(updated) === JSON.stringify(palette)) return;
+    palette = updated;
+    ui?.refreshTheme();
+  }
+  function syncTheme() {
+    if (!process.env.ECHO_TMUX_SOCKET || !process.env.TMUX_PANE) return;
+    try { tmux(tmuxThemeCommands(palette)); } catch { /* The tab may be closing. */ }
+  }
+  if (interactive) syncTheme();
+  const ui = interactive ? createWorkspaceChatUI({
+    cwd, messages, commands: commands + '\n' + voiceHelp, interrupt, shutdown, voice,
+    launch: (mode, directory) => tmux(['new-window', '-t', 'echo:', ...workspaceTabArgs(mode, directory, cwd)]),
+    reset,
+    theme: () => palette,
+    overview: () => {
+      const info = systemInfo(cwd);
+      return { info, profile: store.get('workspacePersonaName') || (store.get('workspacePersona') ? 'Custom' : 'Default'),
+        summary: systemSummary(info), details: systemDetails(info) };
+    },
+    settings: (name, value, output) => {
+      syncConversations();
+      return runSettings(name, value, output);
+    },
+  }) : undefined;
+  const input = ui || createInterface({ input: process.stdin, output: process.stdout, prompt: 'You › ' });
+  const print = ui ? text => ui.append(text) : printPlain;
+  const customize = customizationCommands(store, cwd, id, print);
   const signals = ['SIGHUP', 'SIGINT', 'SIGTERM', 'SIGQUIT'];
   function onSignal(signal) {
     // In cooked mode the foreground editor also receives terminal Ctrl-C.
@@ -208,6 +267,7 @@ export async function chat() {
 
   const handoff = handoffCommands({
     cwd, print, input, tmux, findCodex, signal: lifetime.signal,
+    conversationGeneration: () => store.conversationGeneration(),
     previewText: ui ? print : text => process.stdout.write(text + '\n'),
     draft: async focus => {
       if (focus.length > 16000) throw Error('Focus may contain up to 16,000 characters.');
@@ -220,19 +280,108 @@ export async function chat() {
     },
   });
 
+  function syncConversations() {
+    const current = store.conversationGeneration();
+    if (current === generation) return false;
+    generation = current;
+    turn?.abort();
+    voice?.cancel();
+    audio.stopPlayback();
+    lastReply = capture = undefined;
+    handoff.discard();
+    store.session(id, 'Echo', cwd);
+    ui?.clearConversation();
+    return true;
+  }
+
+  function reset(confirmation) {
+    if (!confirmConversationReset(store, confirmation)) return false;
+    syncConversations();
+    if (!ui) print('Echo conversations reset.');
+    return true;
+  }
+
+  function visibleMemories() {
+    return [...store.memories(cwd), ...store.memories(cwd, { pending: true })];
+  }
+
   function memory(identifier) {
-    const visible = [...store.memories(cwd), ...store.memories(cwd, { pending: true })];
-    const matches = visible.filter(row => identifier && row.id.startsWith(identifier));
+    const matches = visibleMemories().filter(row => identifier && row.id.startsWith(identifier));
     if (matches.length !== 1) throw Error('Supply a unique memory ID from /memory.');
     return matches[0];
   }
 
+  function runSettings(name, value, print) {
+    if (customize(name, value, print)) return true;
+    switch (name) {
+      case 'theme': {
+        if (value) {
+          const selected = value.toLowerCase();
+          if (!Object.hasOwn(themes, selected)) throw Error(`Choose a theme: ${Object.keys(themes).join(', ')}.`);
+          store.set('workspaceTheme', selected);
+        }
+        print(`Theme: ${store.get('workspaceTheme') || 'slate'}`);
+        break;
+      }
+      case 'theme-invert': {
+        const inverted = store.get('workspaceThemeInverted') !== 'true';
+        store.set('workspaceThemeInverted', inverted);
+        print(`Theme colors ${inverted ? 'inverted' : 'restored'}.`);
+        break;
+      }
+      case 'theme-accent':
+        if (value) {
+          if (value.toLowerCase() !== 'default' && !isAccent(value)) throw Error('Enter a hex color such as #89c5ee, or default.');
+          store.set('workspaceAccent', value.toLowerCase() === 'default' ? '' : value);
+        }
+        print(`Accent: ${store.get('workspaceAccent') || 'preset'}`);
+        break;
+      case 'remember':
+      case 'personal': {
+        const saved = store.addMemory(value, { scope: name === 'personal' ? 'personal' : 'project', cwd });
+        store.approve(saved);
+        print(`Saved ${saved}`);
+        break;
+      }
+      case 'memory': {
+        const rows = visibleMemories();
+        if (!rows.length) print('No saved or proposed memories.');
+        for (const row of rows) {
+          print(`${row.id} · ${row.scope} · ${row.state}\n${row.text}`);
+        }
+        break;
+      }
+      case 'accept': store.approve(memory(value).id); print('Memory accepted.'); break;
+      case 'forget': store.forget(memory(value).id); print('Memory removed.'); break;
+      case 'edit': {
+        const [, identifier, text] = value.match(/^(\S+)\s+(.+)$/) || [];
+        if (!text) throw Error('Usage: /edit <id> <text>');
+        store.editMemory(memory(identifier).id, text);
+        print('Memory updated.');
+        break;
+      }
+      default: return false;
+    }
+    if (name === 'theme' || name.startsWith('theme-')) {
+      refreshTheme();
+      syncTheme();
+    }
+    return true;
+  }
+
   async function command(line) {
     const [, name, value = ''] = line.match(/^\/(\S+)(?:\s+(.*))?$/) || [];
-    if (customize(name, value) || await handoff(name, value)) return true;
+    if (runSettings(name, value, print)) {
+      if (name === 'identity' || name === 'persona-activate') ui?.refreshOverview();
+      return true;
+    }
+    if (await handoff(name, value)) return true;
     switch (name) {
+      case 'settings': print('Open fullscreen Echo to use the Settings panel.'); break;
+      case 'workspace': print('Open fullscreen Echo to use the workspace menu.'); break;
       case 'help': if (ui) ui.help(); else print(commands); break;
       case 'quota': print(await presence.quota()); break;
+      case 'system': print(systemDetails(systemInfo(cwd))); break;
       case 'history':
         for (const row of store.getMessages(id).slice(-14)) {
           if (ui) ui.append(row.text, row.role);
@@ -262,27 +411,6 @@ export async function chat() {
           if (card.id !== `vision-${id}`) print(`${card.title} [${card.keywords || 'always'}] · ${card.text}`);
         }
         break;
-      case 'remember':
-      case 'personal': {
-        const saved = store.addMemory(value, { scope: name === 'personal' ? 'personal' : 'project', cwd });
-        store.approve(saved);
-        print(`Saved ${saved}`);
-        break;
-      }
-      case 'memory':
-        for (const row of [...store.memories(cwd), ...store.memories(cwd, { pending: true })]) {
-          print(`${row.id.slice(0, 8)}  ${row.scope} · ${row.state}  ${row.text}`);
-        }
-        break;
-      case 'accept': store.approve(memory(value).id); print('Memory accepted.'); break;
-      case 'forget': store.forget(memory(value).id); print('Memory removed.'); break;
-      case 'edit': {
-        const [, identifier, text] = value.match(/^(\S+)\s+(.+)$/) || [];
-        if (!text) throw Error('Usage: /edit <id> <text>');
-        store.editMemory(memory(identifier).id, text);
-        print('Memory updated.');
-        break;
-      }
       case 'summary':
         if (value) store.summary(id, value.slice(0, 3000));
         print(store.getSession(id).summary || 'No summary yet.');
@@ -311,66 +439,98 @@ export async function chat() {
     return true;
   }
 
+  async function submit(line, signal) {
+    signal.throwIfAborted();
+    const started = generation;
+    ui?.append(line, 'user');
+    if (line.length > 16000) throw Error('Messages may contain up to 16,000 characters.');
+    const session = store.getSession(id);
+    const compatible = compatibleOptions(provider, key);
+    const context = contextFor(store, session, line, capture);
+    if (compatible) context.workspaceAccess = false;
+    const request = serializeContext(context);
+    const response = await ask(request, cwd, signal, compatible, key);
+    signal.throwIfAborted();
+    capture = undefined;
+    let pending = 0;
+    store.transaction(() => {
+      if (store.conversationGeneration() !== started) throw Error('Echo conversations were reset.');
+      const summaryUnchanged = store.getSession(id).summary === session.summary;
+      store.message(id, 'user', line);
+      const source = store.message(id, 'assistant', response.reply);
+      if (summaryUnchanged && typeof response.summary === 'string') {
+        store.summary(id, response.summary.slice(0, 3000));
+      }
+      for (const proposal of Array.isArray(response.memories) ? response.memories.slice(0, 3) : []) {
+        if (!['personal', 'project'].includes(proposal?.scope) || typeof proposal.text !== 'string'
+          || !proposal.text.trim() || proposal.text.length > 3000) continue;
+        const memoryId = store.addMemory(proposal.text, { scope: proposal.scope, cwd, state: 'pending', source });
+        if (store.memory(memoryId)?.source === source) pending++;
+      }
+      store.set(`lastReferences:${id}`, JSON.stringify(JSON.parse(request).references));
+    });
+    lastReply = response.reply;
+    if (syncConversations()) throw Error('Echo conversations were reset.');
+    if (ui) {
+      ui.append(lastReply, 'assistant');
+      ui.status('Ready');
+    } else print(`\nEcho › ${lastReply}\n`);
+    if (pending) print(`${pending} memory proposal(s) ready to review with /memory.`);
+    return lastReply;
+  }
+
   if (!ui) {
     print(`Echo · ${cwd}`);
     print('Start a conversation or type /help. Ctrl-b opens workspace shortcuts.');
   }
+  let confirmingReset = false;
+  const resetPoll = ui && setInterval(() => {
+    syncConversations();
+    refreshTheme();
+  }, 250);
+  const overviewPoll = ui && setInterval(() => ui.refreshOverview(), 15000);
   input.prompt();
   try {
     for await (const raw of input) {
-      const line = raw.trim();
+      const started = generation;
+      const line = (ui ? raw.text : raw).trim();
       try {
-        if (line.startsWith('/')) {
+        if (syncConversations() && ui) {
+          input.prompt();
+          continue;
+        }
+        if (confirmingReset) {
+          confirmingReset = false;
+          if (!reset(raw)) print('Reset cancelled.');
+        } else if (!ui && line === '/reset-conversations') {
+          print(resetWarning);
+          print(resetInstruction);
+          confirmingReset = true;
+        } else if (!raw.hasTranscript && line.startsWith('/')) {
           if (!await command(line)) break;
         } else if (line) {
-          ui?.append(line, 'user');
-          if (line.length > 16000) throw Error('Messages may contain up to 16,000 characters.');
-          const session = store.getSession(id);
-          const compatible = compatibleOptions(provider, key);
-          const context = contextFor(store, session, line, capture);
-          if (compatible) context.workspaceAccess = false;
-          const request = serializeContext(context);
           turn = new AbortController();
           if (ui) ui.status('Thinking…');
           else print('Echo is thinking…');
-          const response = await ask(request, cwd, turn.signal, compatible, key);
+          await submit(line, turn.signal);
           turn = undefined;
-          capture = undefined;
-          let pending = 0;
-          store.transaction(() => {
-            const summaryUnchanged = store.getSession(id).summary === session.summary;
-            store.message(id, 'user', line);
-            const source = store.message(id, 'assistant', response.reply);
-            if (summaryUnchanged && typeof response.summary === 'string') {
-              store.summary(id, response.summary.slice(0, 3000));
-            }
-            for (const proposal of Array.isArray(response.memories) ? response.memories.slice(0, 3) : []) {
-              if (!['personal', 'project'].includes(proposal?.scope) || typeof proposal.text !== 'string'
-                || !proposal.text.trim() || proposal.text.length > 3000) continue;
-              const memoryId = store.addMemory(proposal.text, { scope: proposal.scope, cwd, state: 'pending', source });
-              if (store.memory(memoryId)?.source === source) pending++;
-            }
-            store.set(`lastReferences:${id}`, JSON.stringify(JSON.parse(request).references));
-          });
-          lastReply = response.reply;
-          if (ui) {
-            ui.append(lastReply, 'assistant');
-            ui.status('Ready');
-          } else print(`\nEcho › ${lastReply}\n`);
-          if (pending) print(`${pending} memory proposal(s) ready to review with /memory.`);
           if (store.get('autoVoice') === 'true') await audio.speak(lastReply, { languageCode: null });
         }
       } catch (error) {
-        print(error.message);
+        syncConversations();
+        if (generation === started) print(error.message);
       } finally {
         turn = undefined;
       }
       input.prompt();
     }
   } finally {
+    clearInterval(resetPoll);
+    clearInterval(overviewPoll);
     if (!ui) input.off('close', shutdown);
     input.close();
     try {
+      await voice?.close();
       await Promise.all([audio.close(), presence.close()]);
     } finally {
       for (const signal of signals) process.off(signal, onSignal);

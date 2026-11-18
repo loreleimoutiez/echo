@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { Store } from '../src/store.mjs';
 import { contextFor, defaultPersona } from '../src/assistant-context.mjs';
+import { readLorebook, readPersona } from '../src/imports.mjs';
 import { customizationCommands } from '../src/chat-customization.mjs';
 
 const entry = (title, keywords = []) => ({ title, keywords, text: `About ${title}` });
@@ -129,6 +130,37 @@ test('malformed, oversized, and non-text inputs cannot activate, and a partial a
   f.store.db.exec('DROP TRIGGER fail_entry');
   command('lorebook-activate', '');
   assert.equal(f.store.cards(f.cwd).length, 2);
+});
+
+test('JSON exports round trip and exclusively create private files', t => {
+  const f = fixture(t);
+  const command = f.commands();
+  const persona = { version: 1, name: 'Work Echo', instructions: 'Think aloud.\nCheck assumptions.', voiceId: 'voice_123' };
+  f.file('persona.json', JSON.stringify(persona));
+  command('persona-import', 'persona.json');
+  command('persona-activate', '');
+  command('persona-export', 'saved persona.json');
+  const { cwd, store } = f;
+  const personaFile = path.join(cwd, 'saved persona.json');
+  assert.equal(statSync(personaFile).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(personaFile)), persona);
+  const { version, ...profile } = persona;
+  assert.deepEqual(readPersona(cwd, 'saved persona.json'), profile);
+  assert.throws(() => command('persona-export', ''), /new .json/);
+  assert.throws(() => command('persona-export', 'saved persona.json'), { code: 'EEXIST' });
+  symlinkSync(path.join(cwd, 'missing.json'), path.join(cwd, 'link.json'));
+  assert.throws(() => command('persona-export', 'link.json'), { code: 'EEXIST' });
+
+  const id = store.activateLorebook(book('personal'), cwd);
+  command('lorebook-export', `${id} shared notes.json`);
+  const bookFile = path.join(cwd, 'shared notes.json');
+  assert.equal(statSync(bookFile).mode & 0o777, 0o600);
+  assert.deepEqual(readLorebook(cwd, 'shared notes.json'), book('personal'));
+  assert.throws(() => command('lorebook-export', `${id} shared notes.json`), { code: 'EEXIST' });
+  assert.deepEqual(JSON.parse(readFileSync(bookFile)), book('personal'));
+  const projectId = store.activateLorebook(book(), cwd);
+  const outsideProject = customizationCommands(store, path.join(cwd, 'other'), 'chat', () => {});
+  assert.throws(() => outsideProject('lorebook-export', `${projectId} hidden.json`), /unavailable/);
 });
 
 test('chat reports the post-budget AWF references after a successful turn and preserves them after failure', t => {

@@ -1,4 +1,4 @@
-import { constants, openSync, closeSync, fstatSync, readSync } from 'node:fs';
+import { constants, openSync, closeSync, fstatSync, readSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const forbiddenControls = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
@@ -45,6 +45,10 @@ export function personaText(value) {
 export function readPersona(cwd, filename) {
   const raw = localText(cwd, filename, ['.md', '.markdown', '.json'], 16_000);
   if (path.extname(filename).toLowerCase() !== '.json') return { instructions: personaText(raw) };
+  return parsePersona(raw);
+}
+
+function parsePersona(raw) {
   let profile;
   try {
     profile = JSON.parse(raw);
@@ -105,4 +109,22 @@ export function parseLorebook(raw) {
 
 export function readLorebook(cwd, filename) {
   return parseLorebook(localText(cwd, filename, ['.json'], 128_000));
+}
+
+function writeExport(cwd, filename, value, validate, limit) {
+  if (!filename || path.extname(filename).toLowerCase() !== '.json') {
+    throw Error('Enter a new .json file path.');
+  }
+  const json = JSON.stringify(value) + '\n';
+  if (Buffer.byteLength(json) > limit) throw Error(`The export exceeds ${limit} bytes.`);
+  validate(json);
+  writeFileSync(path.resolve(cwd, filename), json, { flag: 'wx', mode: 0o600 });
+}
+
+export function exportPersona(cwd, filename, { name, instructions, voiceId }) {
+  writeExport(cwd, filename, { version: 1, name: name || 'Echo', instructions, voiceId }, parsePersona, 16_000);
+}
+
+export function exportLorebook(cwd, filename, book) {
+  writeExport(cwd, filename, book, parseLorebook, 128_000);
 }

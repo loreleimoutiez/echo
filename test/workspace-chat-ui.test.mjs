@@ -98,6 +98,53 @@ try:
     assert b'\x1b[?1049h' in output
     expect(b'Saved reply {red-fg}literal{/red-fg}')
     assert b'\x1b]0;untrusted title' not in output
+    if sys.argv[2] == 'settings':
+        # Mouse discovery and activation from the settings header.
+        key(b'Keep this draft')
+        clear()
+        key(b'\x1b[<0;74;1M\x1b[<0;74;1m')
+        expect(b'Personality')
+        key(b'\x1b[<0;5;2M\x1b[<0;5;2m')
+        expect(b'View persona')
+        key(b'\r')
+        expect(b'Be a warm, candid')
+        key(b'\x1b')
+        key(b'\x1b[B\x1b[B\r')
+        expect(b'Path to a Markdown or JSON persona')
+        key(b'new persona.md\r')
+        resize(25, 89)  # Redraw full lines after incremental terminal writes.
+        expect(b'Personality preview')
+        expect(b'Be practical.')
+        key(b'\x1b')
+        key(b'\x1b[B\r')
+        expect(b'Personality activated.')
+        clear()
+        key(b'\x1b[<0;86;1M\x1b[<0;86;1m')
+        expect(b'Reset conversations')
+        clear()
+        key(b'\x1b[<0;74;1M\x1b[<0;74;1m')
+        expect(b'Personality')
+        key(b'\t\t\t\r')
+        expect(b'Dark themes')
+        expect(b'Light themes')
+        key(b'\x1b')
+        key(b'\x1b')
+        clear()
+        resize(6, 18)
+        key(b'\x1b[17~')  # F6
+        expect(b'Personality')
+        key(b'\t\r\r')  # Memory, Review memories
+        expect(b'No saved or')
+        for _ in range(3):
+            key(b'\x1b')
+        resize(25, 90)
+        key(b'\r')
+        expect(b'Offline reply')
+        key(b'/quit\r')
+        p.wait(timeout=5)
+        assert p.returncode == 0, repr(output[-2800:])
+        assert termios.tcgetattr(slave) == original
+        sys.exit(0)
     key(b'Cancel this turn\r')
     end = time.monotonic() + 5
     while not os.path.exists('cancel-started') and time.monotonic() < end:
@@ -117,6 +164,8 @@ try:
         expect(b'Echo help')
         key(b'\x1b[6~')  # Page Down in help
         resize(25, 90)
+        key(b'\x1b[6~')
+        resize(25, 89)
         expect(b'/handoff-edit')
         key(b'\x1b')
         key(b'\x1b[6~')
@@ -187,4 +236,17 @@ test('Echo tab composes, scrolls, shows help, resizes and returns from an editor
 
 test('Echo tab restores the terminal on SIGTERM during an offline turn', t => {
   run(fixture(t), 'signal');
+});
+
+test('Settings opens by mouse and keyboard, reviews data in a narrow terminal, and keeps the draft', t => {
+  const project = fixture(t);
+  writeFileSync(path.join(project.cwd, 'new persona.md'), 'Be practical.');
+  run(project, 'settings');
+  const store = new Store(project.data);
+  try {
+    assert.equal(store.getMessages(project.id).at(-1).text, 'Offline reply — Keep this draft');
+    assert.equal(store.get('workspacePersona'), 'Be practical.');
+  } finally {
+    store.close();
+  }
 });

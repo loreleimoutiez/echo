@@ -55,6 +55,18 @@ export class Store {
     }
     this.set('legacyImported','true');
   }
+  conversationGeneration() {
+    return this.get('conversationGeneration');
+  }
+  resetConversations() {
+    this.transaction(() => {
+      this.db.exec(`DELETE FROM messages;
+        DELETE FROM message_search;
+        DELETE FROM sessions;
+        DELETE FROM settings WHERE key GLOB 'lastReferences:*';`);
+      this.set('conversationGeneration', randomUUID());
+    });
+  }
   session(id,title,cwd){const now=Date.now();this.db.prepare('INSERT OR IGNORE INTO sessions(id,title,cwd,created,updated) VALUES(?,?,?,?,?)').run(id,title,cwd,now,now);return this.getSession(id);}
   getSession(id){return this.db.prepare('SELECT * FROM sessions WHERE id=?').get(id);}
   getMessages(id){return this.db.prepare('SELECT * FROM messages WHERE session_id=? ORDER BY created,rowid').all(id);}

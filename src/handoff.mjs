@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import { tmuxArgument, tmuxDirectory } from './workspace-controls.mjs';
 import { readBoundedUtf8 } from './imports.mjs';
 
 const briefLimit = 16_000;
@@ -54,11 +55,6 @@ async function editBrief(text, input, signal) {
   }
 }
 
-// tmux's argv parser treats a final semicolon as a command separator.
-function tmuxArgument(value) {
-  return value.endsWith(';') ? value.slice(0, -1) + '\\;' : value;
-}
-
 export const handoffHelp = `/handoff [focus]       Draft a Codex brief and show its preview
 /handoff-preview       Show the draft and target directory
 /handoff-edit          Edit the multiline draft and show the result
@@ -66,7 +62,7 @@ export const handoffHelp = `/handoff [focus]       Draft a Codex brief and show 
 /handoff-send          Open native Codex with the draft
 /handoff-cancel        Discard the draft`;
 
-export function handoffCommands({ cwd, draft, print, previewText, input, tmux, findCodex, signal }) {
+export function handoffCommands({ cwd, draft, print, previewText, input, tmux, findCodex, signal, conversationGeneration }) {
   let pending;
   function preview() {
     print(`Codex target: ${JSON.stringify(pending.target)}`);
@@ -75,13 +71,16 @@ export function handoffCommands({ cwd, draft, print, previewText, input, tmux, f
     print('--- End of brief ---');
   }
 
-  return async (name, value) => {
+  const command = async (name, value) => {
     if (name !== 'handoff' && !['handoff-preview', 'handoff-edit', 'handoff-target',
       'handoff-send', 'handoff-cancel'].includes(name)) return false;
     if (value && name !== 'handoff' && name !== 'handoff-target') throw Error(`Usage: /${name}`);
     if (name === 'handoff') {
       const target = pending?.target ?? directory(cwd, cwd);
-      pending = { text: validateBrief(await draft(value)), target };
+      const generation = conversationGeneration?.();
+      const text = validateBrief(await draft(value));
+      if (generation !== conversationGeneration?.()) throw Error('Echo conversations were reset.');
+      pending = { text, target };
       preview();
       return true;
     }
@@ -90,10 +89,14 @@ export function handoffCommands({ cwd, draft, print, previewText, input, tmux, f
       case 'handoff-preview':
         preview();
         break;
-      case 'handoff-edit':
-        pending.text = await editBrief(pending.text, input, signal);
+      case 'handoff-edit': {
+        const generation = conversationGeneration?.();
+        const text = await editBrief(pending.text, input, signal);
+        if (generation !== conversationGeneration?.()) throw Error('Echo conversations were reset.');
+        pending.text = text;
         preview();
         break;
+      }
       case 'handoff-target':
         if (!value) throw Error('Usage: /handoff-target <path>');
         pending.target = directory(cwd, value);
@@ -103,8 +106,7 @@ export function handoffCommands({ cwd, draft, print, previewText, input, tmux, f
         const target = directory(cwd, pending.target);
         if (target !== pending.target) throw Error('The target moved. Choose it again with /handoff-target.');
         const executable = findCodex();
-        // -c expands tmux formats. Double literal hash marks before passing the path.
-        tmux(['new-window', '-t', 'echo:', '-c', tmuxArgument(target.replaceAll('#', '##')),
+        tmux(['new-window', '-t', 'echo:', '-c', tmuxDirectory(target),
           '-n', 'Codex', 'env', '-u', 'ECHO_CHAT_API_KEY', tmuxArgument(executable), '--', tmuxArgument(pending.text)]);
         pending = undefined;
         print('Brief sent to Codex.');
@@ -117,4 +119,6 @@ export function handoffCommands({ cwd, draft, print, previewText, input, tmux, f
     }
     return true;
   };
+  command.discard = () => { pending = undefined; };
+  return command;
 }

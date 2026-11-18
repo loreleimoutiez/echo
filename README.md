@@ -1,6 +1,8 @@
 # Echo
 
-Echo is a terminal user interface (TUI) for talking with a companion alongside shell and native Codex tabs. Give Echo a personality, talk about whatever is on your mind, and choose what it remembers. Its full-screen chat has a scrollable conversation, a fixed message composer, and built-in keyboard help.
+Echo is a terminal user interface (TUI) for an AWF-powered work partner that remembers your project context. Open the same project directory to pick up the conversation with its saved vision, reference notes, and relevant memories. You can think through a decision without repeating the background every time.
+
+Give Echo a personality and talk about whatever is on your mind, at work or outside it. Echo chats, interactive shells, and native Codex sessions live in separate tabs in the same workspace.
 
 ## What can I use Echo for?
 
@@ -25,9 +27,39 @@ Keep the source checkout in place. See the [installation guide](docs/guide.md#in
 
 ## Your first conversation
 
-Type a message and press Enter. Try `/identity Be curious, direct, and playful` to set a style, or `/personal I like talking about astronomy` to save a preference. Use `/memory` to review what Echo remembers and **F1** or `/help` to open the command list. Press **Escape** to close help. Use the arrow keys or Page Up and Page Down to scroll the transcript while keeping your draft.
+Type a message and press **Enter**. Start with a few details that will help Echo work and talk with you the way you want.
 
-Press **Ctrl-b**, release it, then press **t** for a shell, **Shift-c** for native Codex, or **e** for another Echo tab. Press **w** after **Ctrl-b** to choose a tab.
+### Make Echo yours
+
+- `/identity Be direct and warm. Ask one question at a time and explain tradeoffs when they matter.`
+- `/profile I work on several small products. I prefer concrete examples and short summaries.`
+- `/personal I love watching clouds on evening walks.`
+
+You can then talk naturally. Try “I saw a cloud that looked like a dragon today” or “How could we compare these two ideas without spending a week building both?” Use `/memory` to review what Echo remembers or proposes. You can also [import a personality in Markdown or JSON](docs/guide.md#personality-and-lorebooks).
+
+### Give Echo a project to work with
+
+Run `echo-tui assistant ~/projects/trail-notebook` from a shell, substituting an existing project directory. In that Echo tab, try:
+
+```text
+/vision Build a field notebook that volunteer teams can use without reception.
+/remember We chose local-first storage because cell coverage is unreliable.
+/reference Field constraints | maps, sync | Offline maps are required. Conflict resolution is still open.
+What are the smallest tests that would tell us whether the offline design is good enough?
+```
+
+When you return to that directory later, ask “What did we decide about storage, and what is still open?” Echo uses the saved project context and relevant approved memories. Use `/handoff` if you want to turn the discussion into a brief for Codex.
+
+### Use the chat and workspace controls
+
+- Click the tabs in the top tmux bar to switch between Echo, Shell, and Codex. In Echo, click **Workspace** or press **F5** to open the launcher. Pick **Echo**, **Shell**, or **Codex** to open a tab. Use **Directory** to change where new tabs open.
+- Click **Settings** or press **F6** to view or change your persona, review memories and proposals, and preview, activate, or export lorebooks. See the [customization controls](docs/guide.md#personality-and-lorebooks).
+- In **Settings → Theme**, choose one of eight dark or five light palettes, swap its main colors with **Invert colors**, or set a custom accent.
+- The line below the header shows Echo's active profile and available disk space, RAM, and CPU temperature when available. Click the line or choose **System** in **Workspace** for details.
+- Choose **Reset conversations** in the launcher or type `/reset-conversations`. Read the warning, then type exactly `RESET CONVERSATIONS` and press Enter. Escape or **Cancel** keeps your data. The reset clears Echo transcripts, summaries, and conversation metadata across all directories in the current Echo data store. It keeps persona, settings, profile, scoped memories, project vision, reference cards, lorebooks, and native Codex sessions.
+- **F1** or `/help` opens the command list. **Escape** closes it. Use the arrow keys or Page Up and Page Down to scroll without losing your draft.
+- With [voice configured](docs/guide.md#voice-playback), use **F2** to dictate and review, **F4** to dictate and send, or **F3** for a simulated call. Use `/voice` to toggle automatic playback.
+- Press **Ctrl-b**, release it, then press **t** for a shell, **Shift-c** for Codex, **e** for another Echo tab, or **w** to choose a tab. Press **Ctrl-b**, then **comma** to rename the active tab, or right-click a tab and choose **Rename**.
 
 ## Which model replies?
 
@@ -48,6 +80,7 @@ The selected provider receives your message and relevant context. Echo keeps its
 
 - [Memory and project context](docs/guide.md#keep-and-review-memories)
 - [Import a personality or lorebook](docs/guide.md#personality-and-lorebooks)
-- [Set up ElevenLabs and voice playback](docs/guide.md#voice-playback)
+- [Set up microphone input, simulated calls, and voice playback](docs/guide.md#voice-playback)
 - [Send a reviewed brief to Codex](docs/guide.md#hand-off-a-brief-to-codex)
+- [Ask Echo about a passage from Codex](docs/guide.md#share-context-from-a-codex-tab)
 - [Local storage and data sent to services](docs/guide.md#storage-and-data-sent-to-services)

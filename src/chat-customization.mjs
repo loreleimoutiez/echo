@@ -1,11 +1,13 @@
 import { defaultPersona } from './assistant-context.mjs';
-import { readPersona, personaText, readLorebook, voiceId } from './imports.mjs';
+import { readPersona, personaText, readLorebook, voiceId, exportPersona, exportLorebook } from './imports.mjs';
 
 export const customizationHelp = `/persona-import <file>  Preview a Markdown or JSON personality
 /persona-activate       Activate the previewed personality
+/persona-export <file.json>  Export the active personality to a new file
 /voice-id [id]          View or set the saved ElevenLabs voice ID
 /lorebook-import <file> Preview a JSON lorebook
 /lorebook-activate     Activate the previewed lorebook
+/lorebook-export <id> <file.json>  Export a lorebook to a new file
 /lorebooks             List available lorebooks and their entries
 /lorebook-edit <id> <personal|project> <title>
 /lorebook-remove <id>
@@ -17,7 +19,7 @@ function describeEntry({ title, keywords, text }) {
   return `${title} [${keywords.length ? keywords : 'always'}]\n${text}`;
 }
 
-export function customizationCommands(store, cwd, sessionId, print) {
+export function customizationCommands(store, cwd, sessionId, output) {
   let personaPreview;
   let bookPreview;
 
@@ -29,7 +31,7 @@ export function customizationCommands(store, cwd, sessionId, print) {
     });
   }
 
-  return function command(name, value) {
+  return function command(name, value, print = output) {
     switch (name) {
       case 'identity': {
         if (value) {
@@ -48,7 +50,7 @@ export function customizationCommands(store, cwd, sessionId, print) {
           personaPreview.name ? `Personality preview · ${personaPreview.name}` : 'Personality preview',
           personaPreview.instructions,
           personaPreview.voiceId && `Saved voice on activation: ${personaPreview.voiceId}`,
-          'Run /persona-activate to apply.',
+          'Choose Activate preview in Settings or run /persona-activate to apply.',
         ].filter(Boolean).join('\n\n'));
         break;
       case 'persona-activate':
@@ -56,6 +58,14 @@ export function customizationCommands(store, cwd, sessionId, print) {
         activatePersona(personaPreview);
         personaPreview = undefined;
         print('Personality activated.');
+        break;
+      case 'persona-export':
+        exportPersona(cwd, value, {
+          name: store.get('workspacePersonaName'),
+          instructions: store.get('workspacePersona') || defaultPersona,
+          voiceId: store.get('voiceId') || undefined,
+        });
+        print('Personality exported.');
         break;
       case 'voice-id':
         if (value) store.set('voiceId', voiceId(value));
@@ -65,7 +75,7 @@ export function customizationCommands(store, cwd, sessionId, print) {
       case 'lorebook-import':
         bookPreview = undefined;
         bookPreview = readLorebook(cwd, value);
-        print(`Lorebook preview · ${bookPreview.title} (${bookPreview.scope})\n\n${bookPreview.entries.map(describeEntry).join('\n\n')}\n\nRun /lorebook-activate to apply.`);
+        print(`Lorebook preview · ${bookPreview.title} (${bookPreview.scope})\n\n${bookPreview.entries.map(describeEntry).join('\n\n')}\n\nChoose Activate preview in Settings or run /lorebook-activate to apply.`);
         break;
       case 'lorebook-activate': {
         if (value || !bookPreview) throw Error('Preview a lorebook with /lorebook-import, then run /lorebook-activate.');
@@ -81,6 +91,23 @@ export function customizationCommands(store, cwd, sessionId, print) {
           print(`${book.id} · ${book.title} (${book.cwd ? 'project' : 'personal'})`);
           for (const entry of store.loreEntries(book.id)) print(`  ${entry.id} · ${describeEntry(entry)}`);
         }
+        break;
+      }
+      case 'lorebook-export': {
+        const [, id, filename] = value.match(/^(\S+)\s+(.+)$/) || [];
+        if (!filename) throw Error('Usage: /lorebook-export <id> <file.json>');
+        const book = store.transaction(() => {
+          const saved = store.visibleLorebook(id, cwd);
+          return {
+            title: saved.title,
+            scope: saved.cwd ? 'project' : 'personal',
+            entries: store.loreEntries(id).map(({ title, text, keywords }) => ({
+              title, text, keywords: keywords ? keywords.split(',') : [],
+            })),
+          };
+        });
+        exportLorebook(cwd, filename, book);
+        print('Lorebook exported.');
         break;
       }
       case 'lorebook-edit': {

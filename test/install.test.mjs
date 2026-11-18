@@ -20,7 +20,7 @@ function fixture(t) {
   const command = join(home, '.local/bin/echo-tui');
   const log = join(directory, 'npm log');
   for (const folder of [root, cwd, nodeDir, tools]) mkdirSync(folder, { recursive: true });
-  for (const name of ['install.sh', 'start.sh', 'package-lock.json', 'bin', 'assets', 'src/workspace.mjs', 'workspace.tmux.conf']) {
+  for (const name of ['install.sh', 'start.sh', 'package-lock.json', 'bin', 'assets', 'src/workspace.mjs', 'src/workspace-controls.mjs', 'src/theme.mjs', 'workspace.tmux.conf']) {
     cpSync(new URL('../' + name, import.meta.url), join(root, name), { recursive: true });
   }
   function mock(folder, name, body) {
@@ -105,7 +105,7 @@ test('installs and safely reruns with spaces and a minimal desktop PATH', t => {
     const args = result.stdout.trimEnd().split('\n');
     assert.deepEqual(args.slice(0, 3), [directory, join(f.tools, 'awf'), join(f.tools, 'codex')]);
     assert.equal(args[args.indexOf('-c') + 1], directory);
-    assert.deepEqual(args.slice(-2), ['echo-tui', '_chat']);
+    assert.deepEqual(args.slice(args.indexOf(';') - 2, args.indexOf(';')), ['echo-tui', '_chat']);
   }
 });
 

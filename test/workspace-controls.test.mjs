@@ -1,0 +1,283 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Store } from '../src/store.mjs';
+
+const launcher = fileURLToPath(new URL('../bin/echo-tui', import.meta.url));
+const config = fileURLToPath(new URL('../workspace.tmux.conf', import.meta.url));
+
+function fixture(t) {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'echo-controls-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const data = path.join(cwd, 'data');
+  const store = new Store(data);
+  t.after(() => store.close());
+  const bin = path.join(cwd, 'bin');
+  mkdirSync(bin);
+  const env = {
+    ...process.env, TERM: 'xterm-256color', TMUX: '', ECHO_TMUX_SOCKET: 'test-workspace',
+    ECHO_DATA_DIR: data, ECHO_NODE_BIN: process.execPath, ECHO_CHAT_PROVIDER: 'codex',
+    ECHO_CHAT_API_KEY: '', PATH: `${bin}:${process.env.PATH}`,
+  };
+  function stub(name, body) {
+    writeFileSync(path.join(bin, name), `#!${process.execPath}\n${body}`, { mode: 0o700 });
+  }
+  stub('codex', 'process.exit(99)');
+  stub('awf', 'process.exit(99)');
+  return { cwd, store, env, stub };
+}
+
+test('theme and custom accent are persisted across Echo launches', t => {
+  const { cwd, store, env } = fixture(t);
+  const run = input => spawnSync(launcher, ['_chat'], { cwd, env, input, encoding: 'utf8' });
+  const set = run('/theme ember\n/theme-accent #89c5ee\n/theme unknown\n/quit\n');
+  assert.equal(set.status, 0, set.stderr);
+  assert.match(set.stdout, /Choose a theme/);
+  const reopened = run('/theme\n/theme-accent\n/quit\n');
+  assert.match(reopened.stdout, /Theme: ember/);
+  assert.match(reopened.stdout, /Accent: #89c5ee/);
+  assert.equal(store.get('workspaceTheme'), 'ember');
+});
+
+test('the command warns, rejects an inexact confirmation, and resets only Echo conversation data', t => {
+  const { cwd, store, env } = fixture(t);
+  for (const [id, directory] of [['old-one', cwd], ['old-two', '/elsewhere']]) {
+    store.session(id, 'Old title', directory);
+    store.summary(id, 'Old summary');
+    store.message(id, 'assistant', 'oldsearchterm');
+    store.set(`lastReferences:${id}`, 'old reference');
+  }
+  store.db.exec("INSERT INTO message_search VALUES ('orphan', 'stale index')");
+  store.set('workspacePersona', 'Synthetic persona');
+  store.set('workspaceProfile', 'Synthetic profile');
+  store.set('autoVoice', 'true');
+  store.saveCard({ id: 'vision-old-one', title: 'Vision', text: 'Keep it', cwd });
+  const lore = store.activateLorebook({
+    title: 'Synthetic lore', scope: 'project', entries: [{ title: 'Entry', text: 'Keep lore', keywords: [] }],
+  }, cwd);
+  const personal = store.addMemory('Keep personal', { scope: 'personal', source: 'old-one' });
+  const project = store.addMemory('Keep pending', { cwd, state: 'pending', source: 'old-two' });
+  const preserved = [store.memory(personal), store.memory(project), store.card('vision-old-one'), store.loreEntries(lore)];
+  const native = path.join(cwd, 'native-session.jsonl');
+  writeFileSync(native, 'native data');
+  const run = input => {
+    const result = spawnSync(launcher, ['_chat'], { cwd, env, input, encoding: 'utf8', timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Permanently delete ALL Echo conversations/);
+    return result.stdout;
+  };
+  assert.match(run('/reset-conversations\nRESET CONVERSATIONS \n/quit\n'), /Reset cancelled/);
+  assert.equal(store.search('oldsearchterm').length, 2);
+  assert.equal(store.getSession('old-two').summary, 'Old summary');
+  assert.match(run('/reset-conversations\nRESET CONVERSATIONS\n/speak\n/quit\n'), /There is no reply to play/);
+  assert.equal(store.sessions().length, 1);
+  assert.equal(store.sessions()[0].cwd, cwd);
+  assert.equal(store.sessions()[0].summary, '');
+  assert.deepEqual(store.db.prepare('SELECT * FROM messages').all(), []);
+  assert.deepEqual(store.db.prepare('SELECT * FROM message_search').all(), []);
+  assert.equal(store.get('lastReferences:old-one'), '');
+  assert.equal(store.get('lastReferences:old-two'), '');
+  assert.equal(store.get('workspacePersona'), 'Synthetic persona');
+  assert.equal(store.get('workspaceProfile'), 'Synthetic profile');
+  assert.equal(store.get('autoVoice'), 'true');
+  assert.deepEqual([store.memory(personal), store.memory(project), store.card('vision-old-one'), store.loreEntries(lore)], preserved);
+  assert.equal(readFileSync(native, 'utf8'), 'native data');
+});
+
+test('a failed reset rolls back the transcript, search index and generation', t => {
+  const { cwd, store } = fixture(t);
+  store.session('old', 'Old title', cwd);
+  store.message('old', 'assistant', 'searchable');
+  store.set('lastReferences:old', 'Old reference');
+  const generation = store.conversationGeneration();
+  store.db.exec(`CREATE TEMP TRIGGER reject_reset BEFORE DELETE ON sessions
+    BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;`);
+  assert.throws(() => store.resetConversations(), /synthetic failure/);
+  assert.equal(store.search('searchable').length, 1);
+  assert.equal(store.get('lastReferences:old'), 'Old reference');
+  assert.equal(store.conversationGeneration(), generation);
+});
+
+test('an offline AWF response finishing after a reset cannot recreate conversation state', async t => {
+  const { cwd, store, env, stub } = fixture(t);
+  stub('awf', `
+const fs = require('node:fs');
+const args = process.argv;
+const storage = args[args.indexOf('--storage') + 1];
+fs.writeFileSync('started', '');
+const timer = setInterval(() => {
+  if (!fs.existsSync('release')) return;
+  clearInterval(timer);
+  fs.mkdirSync(storage + '/states');
+  fs.writeFileSync(storage + '/states/a.json', JSON.stringify({
+    Status: 'completed', States: { reply: { JSON: {
+      reply: 'Old reply', summary: 'Old summary', memories: [{ scope: 'personal', text: 'Old proposal' }],
+    } } },
+  }));
+  console.log('Workflow ID: a');
+}, 10);
+`);
+  const child = spawn(launcher, ['_chat'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => { child.kill(); });
+  const finished = once(child, 'close');
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stdin.end('Old prompt\n/quit\n');
+  const started = path.join(cwd, 'started');
+  const deadline = Date.now() + 5000;
+  while (!existsSync(started) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.ok(existsSync(started), 'The stub AWF turn started');
+  store.resetConversations();
+  writeFileSync(path.join(cwd, 'release'), '');
+  assert.equal((await finished)[0], 0);
+  assert.doesNotMatch(output, /Old reply/);
+  assert.deepEqual(store.db.prepare('SELECT * FROM messages').all(), []);
+  assert.deepEqual(store.memories(cwd, { pending: true }), []);
+  assert.deepEqual(store.db.prepare("SELECT * FROM settings WHERE key GLOB 'lastReferences:*'").all(), []);
+});
+
+test('fullscreen workspace buttons launch tabs and Escape cancels the reset dialog', t => {
+  const { cwd, store, env, stub } = fixture(t);
+  const selected = path.join(cwd, 'selected directory');
+  mkdirSync(selected);
+  store.session('seed', 'Keep until confirmed', cwd);
+  store.message('seed', 'assistant', 'Synthetic transcript');
+  stub('tmux', "require('node:fs').appendFileSync('launches', JSON.stringify(process.argv.slice(2)) + '\\n');");
+  const result = spawnSync('python3', ['-c', String.raw`
+import fcntl, os, pty, re, select, sqlite3, struct, subprocess, sys, termios, time
+
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 12, 50, 0, 0))
+child = subprocess.Popen([sys.argv[1], '_chat'], stdin=slave, stdout=slave, stderr=slave)
+output = bytearray()
+
+def visible_writes():
+    return re.sub(rb'\x1b\[(\d*)C', lambda match: b' ' * int(match[1] or b'1'), output)
+
+def expect(*texts):
+    deadline = time.monotonic() + 4
+    while not all(text in visible_writes() for text in texts) and time.monotonic() < deadline:
+        ready, _, _ = select.select([master], [], [], .1)
+        if ready:
+            output.extend(os.read(master, 65536))
+    assert all(text in visible_writes() for text in texts), (texts, repr(output[-1600:]))
+    output.clear()
+
+def keys(text):
+    os.write(master, text)
+
+def click(x, y):
+    keys(f'\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m'.encode())
+
+try:
+    expect(b'Workspace', b'Profile: Default')
+    click(5, 2)
+    expect(b'Project filesystem:', b'Memory:', b'% used')
+    keys(b'\x1b')
+    expect(b'Profile: Default')
+    click(45, 1)
+    expect(b'Reset conversations')
+    click(5, 3)  # Shell
+    expect(b'F5 Workspace')
+    click(45, 1)
+    expect(b'Reset conversations')
+    keys(b'4')
+    expect(b'Enter applies')
+    keys(b'selected directory\r')
+    expect(b'selected directory')
+    keys(b'3')  # Native Codex
+    expect(b'F5 Workspace')
+    click(45, 1)
+    expect(b'Reset conversations')
+    click(5, 2)  # Echo
+    expect(b'F5 Workspace')
+    click(45, 1)
+    expect(b'Reset conversations')
+    click(5, 7)
+    expect(b'Permanently delete ALL Echo conversations')
+    keys(b'RESET CONVERSATIONS')
+    keys(b'\x1b')
+    time.sleep(.15)
+    with sqlite3.connect(os.path.join(os.environ['ECHO_DATA_DIR'], 'echo.sqlite')) as db:
+        assert db.execute("SELECT count(*) FROM messages").fetchone() == (1,)
+    keys(b'/reset-conversations\r')
+    expect(b'Permanently delete ALL Echo conversations')
+    keys(b'RESET CONVERSATIONS\r')
+    expect(b'Echo conversations reset.')
+    keys(b'/quit\r')
+    assert child.wait(timeout=4) == 0
+finally:
+    if child.poll() is None:
+        child.kill()
+        child.wait()
+    os.close(slave)
+    os.close(master)
+`, launcher], { cwd, env, encoding: 'utf8', timeout: 16000 });
+  if (result.error?.code === 'ENOENT') return t.skip('Python is unavailable for the PTY test.');
+  assert.equal(result.status, 0, result.stderr || result.error);
+  assert.deepEqual(readFileSync(path.join(cwd, 'launches'), 'utf8').trim().split('\n').map(JSON.parse), [
+    ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', cwd, '-n', 'Shell'],
+    ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', selected, '-n', 'Codex', 'env', '-u', 'ECHO_CHAT_API_KEY', 'codex'],
+    ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', selected, '-n', 'Echo', 'echo-tui', '_chat'],
+  ]);
+  assert.deepEqual(store.db.prepare('SELECT * FROM messages').all(), []);
+});
+
+test('the private tmux workspace enables status-tab clicks and keeps keyboard launch bindings', t => {
+  const { cwd } = fixture(t);
+  const socket = path.join(cwd, 'tmux');
+  const run = (...args) => spawnSync('tmux', ['-S', socket, ...args], {
+    encoding: 'utf8', env: { ...process.env, TMUX: '' },
+  });
+  const detachedConfig = path.join(cwd, 'tmux.conf');
+  writeFileSync(detachedConfig, readFileSync(config, 'utf8') + '\nset -g exit-unattached off\n');
+  const start = run('-f', detachedConfig, 'new-session', '-ds', 'echo', '-n', 'Echo', 'sleep 30');
+  if (start.error?.code === 'ENOENT') return t.skip('tmux is unavailable.');
+  t.after(() => run('kill-server'));
+  assert.equal(start.status, 0, start.stderr);
+  assert.equal(run('show-options', '-gv', 'mouse').stdout.trim(), 'on');
+  assert.match(run('list-keys', '-T', 'root', 'MouseDown1Status').stdout, /select-window -t =/);
+  assert.match(run('list-keys', '-T', 'root', 'MouseDown1Pane').stdout, /send-keys -M/);
+  for (const key of ['t', 'C', 'e']) {
+    assert.match(run('list-keys', '-T', 'prefix', key).stdout, /new-window/);
+  }
+  const second = run('new-window', '-d', '-t', 'echo:', '-n', 'Shell', 'sleep 30');
+  assert.equal(second.status, 0, second.stderr);
+  const click = spawnSync('python3', ['-c', String.raw`
+import fcntl, os, pty, select, struct, subprocess, sys, termios, time
+socket = sys.argv[1]
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 18, 80, 0, 0))
+client = subprocess.Popen(['tmux', '-S', socket, 'attach-session', '-t', 'echo'],
+                          stdin=slave, stdout=slave, stderr=slave)
+try:
+    output = bytearray()
+    deadline = time.monotonic() + 4
+    while b'1:Shell' not in output and time.monotonic() < deadline:
+        if select.select([master], [], [], .1)[0]:
+            output.extend(os.read(master, 65536))
+    assert b'1:Shell' in output, repr(output)
+    os.write(master, b'\x1b[<0;21;1M\x1b[<0;21;1m')
+    while time.monotonic() < deadline:
+        name = subprocess.check_output(['tmux', '-S', socket, 'display-message', '-p', '#{window_name}'])
+        if name.strip() == b'Shell':
+            break
+        time.sleep(.05)
+    else:
+        raise AssertionError('Click did not select the Shell tab')
+finally:
+    client.terminate()
+    client.wait(timeout=4)
+    os.close(slave)
+    os.close(master)
+`, socket], { env: { ...process.env, TERM: 'xterm-256color', TMUX: '' }, encoding: 'utf8', timeout: 10000 });
+  if (click.error?.code === 'ENOENT') return;
+  assert.equal(click.status, 0, click.stderr || click.error);
+});
