@@ -1,5 +1,42 @@
 #!/usr/bin/env bash
 set -euo pipefail
 echo_root="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)"
-export PATH="$echo_root/bin:$PATH"
-exec "${ECHO_NODE_BIN:-node}" --disable-warning=ExperimentalWarning "$echo_root/src/workspace.mjs" "$@"
+export PATH="$PATH:$HOME/.local/bin"
+
+supports_echo() {
+  local version
+  version="$("$1" --version 2>/dev/null)" || return 1
+  [[ "$version" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ ]] &&
+    (( 10#${BASH_REMATCH[1]} > 22 || (10#${BASH_REMATCH[1]} == 22 && 10#${BASH_REMATCH[2]} >= 13) ))
+}
+
+if [[ -n "${ECHO_NODE_BIN:-}" ]]; then
+  node_bin="$(command -v -- "$ECHO_NODE_BIN" || true)"
+  if [[ -z "$node_bin" ]] || ! supports_echo "$node_bin"; then
+    printf '%s\n' 'Echo requires Node.js 22.13 or newer. Check ECHO_NODE_BIN.' >&2
+    exit 1
+  fi
+else
+  node_bin="$(command -v node || true)"
+  if [[ -z "$node_bin" ]] || ! supports_echo "$node_bin"; then
+    node_bin=''
+    shopt -s nullglob
+    candidates=("${NVM_DIR:-$HOME/.nvm}"/versions/node/v*/bin/node)
+    if ((${#candidates[@]})); then
+      while IFS= read -r -d '' candidate; do
+        if supports_echo "$candidate"; then
+          node_bin="$candidate"
+          break
+        fi
+      done < <(printf '%s\0' "${candidates[@]}" | sort -zVr)
+    fi
+  fi
+  if [[ -z "$node_bin" ]]; then
+    printf '%s\n' 'Echo requires Node.js 22.13 or newer. Install it or set ECHO_NODE_BIN.' >&2
+    exit 1
+  fi
+fi
+
+node_bin="$(realpath -s -- "$node_bin")"
+export PATH="$echo_root/bin:${node_bin%/*}:$PATH"
+exec "$node_bin" --disable-warning=ExperimentalWarning "$echo_root/src/workspace.mjs" "$@"

@@ -20,7 +20,7 @@ function fixture(t) {
   const command = join(home, '.local/bin/echo-tui');
   const log = join(directory, 'npm log');
   for (const folder of [root, cwd, nodeDir, tools]) mkdirSync(folder, { recursive: true });
-  for (const name of ['install.sh', 'package-lock.json', 'bin', 'assets', 'src/workspace.mjs', 'workspace.tmux.conf']) {
+  for (const name of ['install.sh', 'start.sh', 'package-lock.json', 'bin', 'assets', 'src/workspace.mjs', 'workspace.tmux.conf']) {
     cpSync(new URL('../' + name, import.meta.url), join(root, name), { recursive: true });
   }
   function mock(folder, name, body) {
@@ -55,6 +55,11 @@ fi`);
   return {
     root, home, cwd, tools, data, command, log,
     desktop: join(data, 'applications/echo.desktop'),
+    start(overrides) {
+      return spawnSync(join(root, 'start.sh'), ['--help'], {
+        cwd, env: { ...env, PATH: `${tools}:${env.PATH}`, ...overrides }, encoding: 'utf8',
+      });
+    },
     install(overrides) {
       return spawnSync(join(root, 'install.sh'), [], {
         cwd,
@@ -67,6 +72,18 @@ fi`);
     },
   };
 }
+
+test('the desktop launcher finds nvm Node when the system Node is too old', t => {
+  const f = fixture(t);
+  writeFileSync(join(f.tools, 'node'), '#!/bin/sh\n[ "$1" = --version ] || exit 9\nprintf "v18.19.1\\n"\n', { mode: 0o755 });
+  const launched = f.start();
+  assert.equal(launched.status, 0, launched.stderr);
+  assert.match(launched.stdout, /Usage: echo-tui/);
+
+  const unavailable = f.start({ NVM_DIR: join(f.home, 'missing') });
+  assert.equal(unavailable.status, 1);
+  assert.match(unavailable.stderr, /Echo requires Node\.js 22\.13 or newer/);
+});
 
 test('installs and safely reruns with spaces and a minimal desktop PATH', t => {
   const f = fixture(t);
