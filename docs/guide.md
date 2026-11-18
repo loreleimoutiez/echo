@@ -1,5 +1,7 @@
 # Echo user guide
 
+Echo is a terminal user interface (TUI). Its full-screen conversation runs alongside interactive shell and native Codex tabs.
+
 [Back to Echo](../README.md)
 
 - [Install and update](#install-and-update)
@@ -53,6 +55,25 @@ echo-tui assistant ~/projects/example
 ```
 
 Each tab starts with your ordinary operating-system permissions. Use `sudo` interactively from a shell when needed. To resume a native Codex discussion, open a shell tab in the project and run `codex resume`. Echo's workspace closes its terminal processes when you exit. Echo's conversation and memory are available the next time you open the same directory.
+
+### Echo chat controls
+
+Echo opens recent saved messages for the current directory and follows new replies
+when you are at the bottom of the transcript.
+
+| Key or command | Action |
+| --- | --- |
+| Enter | Send the composer text or run a slash command |
+| ↑ / ↓, Page Up / Page Down | Scroll the transcript while keeping your draft |
+| F1 or `/help` | Open the command list. Use the same scroll keys inside help |
+| Escape | Close help and return to your draft |
+| ← / →, Home / End | Move within the composer |
+| Ctrl-C | Cancel an active reply or voice playback, or close an idle Echo tab |
+| `/quit` | Close the Echo tab |
+
+You can compose the next message while Echo is working and send it when Echo is ready.
+`/handoff-edit` gives your editor the terminal and returns to the chat when the editor exits.
+Piped input and output use the plain chat interface for automation.
 
 ## Keep and review memories
 

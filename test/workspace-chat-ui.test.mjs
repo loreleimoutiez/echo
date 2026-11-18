@@ -1,0 +1,190 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Store } from '../src/store.mjs';
+
+const launcher = fileURLToPath(new URL('../bin/echo-tui', import.meta.url));
+
+function fixture(t) {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'echo-chat-pty-'));
+  t.after(() => rmSync(cwd, { force: true, recursive: true }));
+  const bin = path.join(cwd, 'bin');
+  const data = path.join(cwd, 'data');
+  mkdirSync(bin);
+  const id = `workspace-${createHash('sha256').update(cwd).digest('hex')}`;
+  const store = new Store(data);
+  store.session(id, 'Echo', cwd);
+  for (let index = 0; index < 22; index++) store.message(id, 'user', `Earlier message ${index}`);
+  store.message(id, 'assistant', 'Saved reply {red-fg}literal{/red-fg}\n\x1b]0;untrusted title\x07');
+  store.close();
+  writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\nexit 71\n', { mode: 0o700 });
+  writeFileSync(path.join(bin, 'awf'), `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv;
+const request = JSON.parse(args[args.indexOf('--input') + 1].slice('context='.length));
+if (request.message === 'Cancel this turn') {
+  fs.writeFileSync('cancel-started', '');
+  setInterval(() => {}, 1000);
+} else {
+  const storage = args[args.indexOf('--storage') + 1];
+  fs.mkdirSync(storage + '/states');
+  fs.writeFileSync(storage + '/states/a.json', JSON.stringify({
+    Status: 'completed', States: { reply: { JSON: { reply: 'Offline reply — ' + request.message } } }
+  }));
+  console.log('Workflow ID: a');
+}
+`, { mode: 0o700 });
+  writeFileSync(path.join(bin, 'edit'), `#!/usr/bin/env python3
+import sys, termios
+assert termios.tcgetattr(0)[3] & termios.ICANON
+print('Editor owns the terminal', flush=True)
+input()
+with open(sys.argv[1], 'w') as brief:
+    brief.write('Edited brief')
+`, { mode: 0o700 });
+  return { cwd, data, id, env: {
+    ...process.env, TERM: 'xterm-256color', TMUX: '', ECHO_TMUX_SOCKET: '',
+    ECHO_CHAT_PROVIDER: 'codex', ECHO_CHAT_API_KEY: '', ECHO_DATA_DIR: data,
+    ECHO_NODE_BIN: process.execPath, VISUAL: path.join(bin, 'edit'),
+    PATH: `${bin}:${process.env.PATH}`,
+  } };
+}
+
+const ptyHarness = String.raw`
+import fcntl, os, pty, re, select, signal, struct, subprocess, sys, termios, time
+
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 25, 90, 0, 0))
+original = termios.tcgetattr(slave)
+p = subprocess.Popen([sys.argv[1], '_chat'], stdin=slave, stdout=slave, stderr=slave)
+output = bytearray()
+
+def collect(seconds=.1):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        ready, _, _ = select.select([master], [], [], max(0, end - time.monotonic()))
+        if ready:
+            output.extend(os.read(master, 65536))
+
+def visible_writes():
+    return re.sub(rb'\x1b\[(\d*)C', lambda match: b' ' * int(match[1] or b'1'), output)
+
+def expect(value):
+    end = time.monotonic() + 5
+    while value not in visible_writes() and time.monotonic() < end:
+        collect()
+    assert value in visible_writes(), repr(value) + ' missing in ' + repr(output[-2800:])
+
+def key(value):
+    os.write(master, value)
+    collect()
+
+def resize(rows, cols):
+    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+    p.send_signal(signal.SIGWINCH)
+    collect()
+
+def clear():
+    collect()
+    output.clear()
+
+try:
+    expect(b'F1 Help')
+    assert b'\x1b[?1049h' in output
+    expect(b'Saved reply {red-fg}literal{/red-fg}')
+    assert b'\x1b]0;untrusted title' not in output
+    key(b'Cancel this turn\r')
+    end = time.monotonic() + 5
+    while not os.path.exists('cancel-started') and time.monotonic() < end:
+        collect()
+    assert os.path.exists('cancel-started')
+    if sys.argv[2] == 'signal':
+        p.send_signal(signal.SIGTERM)
+    else:
+        key(b'\x03')
+        expect(b'Turn cancelled.')
+        key('A caf'.encode())
+        key(b'\x1b[5~')  # Page Up
+        resize(25, 89)  # Force full rows after blessed's incremental scroll output.
+        expect(b'Viewing earlier messages')
+        expect(b'Earlier message 14')
+        key(b'\x1bOP')  # F1
+        expect(b'Echo help')
+        key(b'\x1b[6~')  # Page Down in help
+        resize(25, 90)
+        expect(b'/handoff-edit')
+        key(b'\x1b')
+        key(b'\x1b[6~')
+        key(b'\x1b[6~')
+        key('é!'.encode())
+        key(b'\x1b[D\x7f')  # Delete the grapheme before the cursor.
+        key('é'.encode() + b'\r')
+        expect('Offline reply — A café!'.encode())
+        clear()
+        key(b'/help\r')
+        expect(b'Echo help')
+        resize(4, 14)
+        clear()
+        key(b'\x1b')
+        resize(18, 59)
+        expect(b'F1 Help')
+        expect('Offline reply — A café!'.encode())
+        clear()
+        key(b'/handoff test\r')
+        expect(b'Offline reply')
+        key(b'/handoff-edit\r')
+        expect(b'Editor owns the terminal')
+        assert b'\x1b[?1049l' in output
+        clear()
+        resize(20, 61)
+        assert not output, repr(output)
+        key(b'\r')
+        expect(b'Edited brief')
+        assert b'\x1b[?1049h' in output
+        key(b'/quit\r')
+    p.wait(timeout=5)
+    expect(b'\x1b[?1049l')
+    assert p.returncode == 0, repr(output[-2800:])
+    assert termios.tcgetattr(slave) == original, 'TTY settings were not restored'
+finally:
+    if p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+    os.close(master)
+    os.close(slave)
+`;
+
+function run(fixture, mode) {
+  const { cwd, env } = fixture;
+  const result = spawnSync('python3', ['-c', ptyHarness, launcher, mode], {
+    cwd, env, encoding: 'utf8', timeout: 25000,
+  });
+  assert.equal(result.status, 0, result.error?.message || result.stderr);
+}
+
+test('Echo tab composes, scrolls, shows help, resizes and returns from an editor', t => {
+  const project = fixture(t);
+  run(project, 'chat');
+  const store = new Store(project.data);
+  try {
+    assert.deepEqual(store.getMessages(project.id).slice(-3).map(({ text }) => text), [
+      'Saved reply {red-fg}literal{/red-fg}\n\x1b]0;untrusted title\x07',
+      'A café!', 'Offline reply — A café!',
+    ]);
+  } finally {
+    store.close();
+  }
+});
+
+test('Echo tab restores the terminal on SIGTERM during an offline turn', t => {
+  run(fixture(t), 'signal');
+});

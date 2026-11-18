@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { contextFor, serializeContext } from './assistant-context.mjs';
 import { customizationCommands, customizationHelp } from './chat-customization.mjs';
 import { handoffCommands, handoffHelp } from './handoff.mjs';
+import { createWorkspaceChatUI } from './workspace-chat-ui.mjs';
 import { Audio } from './audio.mjs';
 import { createPresence } from './presence.mjs';
 import { DEFAULT_IDENTITY, DEFAULT_PROFILE, Store } from './store.mjs';
@@ -16,7 +17,7 @@ import { DEFAULT_IDENTITY, DEFAULT_PROFILE, Store } from './store.mjs';
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
 const controls = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
-const print = (text = '') => console.log(String(text).replace(controls, ''));
+const printPlain = (text = '') => console.log(String(text).replace(controls, ''));
 const commands = `/help                  Show chat and workspace shortcuts
 /history               Show recent messages for this project
 /identity [text]       View or set Echo's working style
@@ -168,37 +169,53 @@ export async function chat() {
   }
   const id = `workspace-${createHash('sha256').update(cwd).digest('hex')}`;
   store.session(id, 'Echo', cwd);
-  const customize = customizationCommands(store, cwd, id, print);
-  let lastReply = store.getMessages(id).findLast(row => row.role === 'assistant')?.text;
+  const messages = store.getMessages(id);
+  let lastReply = messages.findLast(row => row.role === 'assistant')?.text;
   let capture;
   let turn;
-  const input = createInterface({ input: process.stdin, output: process.stdout, prompt: 'You › ' });
-  const presence = createPresence({ autoQuota: provider === 'codex' });
-  const audio = new Audio(store, { onPlayback: presence.playback });
+  const interactive = process.stdin.isTTY && process.stdout.isTTY && process.env.TERM !== 'dumb';
+  const lifetime = new AbortController();
   function shutdown() {
+    if (lifetime.signal.aborted) return;
+    lifetime.abort();
     turn?.abort();
     audio.stopPlayback();
-    void presence.close();
     input.close();
+    void presence.close();
   }
-  const signals = ['SIGHUP', 'SIGINT', 'SIGTERM'];
-  for (const signal of signals) process.on(signal, shutdown);
-  if (process.stdin.isTTY) input.on('close', shutdown);
-  input.on('SIGINT', () => {
+  function interrupt() {
     if (turn) turn.abort();
     else if (audio.controller) audio.stopPlayback();
-    else input.close();
-  });
+    else shutdown();
+  }
+  const ui = interactive ? createWorkspaceChatUI({ cwd, messages, commands, interrupt, shutdown }) : undefined;
+  const input = ui || createInterface({ input: process.stdin, output: process.stdout, prompt: 'You › ' });
+  const print = ui ? text => ui.append(text) : printPlain;
+  const customize = customizationCommands(store, cwd, id, print);
+  const presence = createPresence({ autoQuota: provider === 'codex' });
+  const audio = new Audio(store, { onPlayback: active => {
+    if (ui) ui.playback(active);
+    presence.playback?.(active);
+  } });
+  const signals = ['SIGHUP', 'SIGINT', 'SIGTERM', 'SIGQUIT'];
+  function onSignal(signal) {
+    // In cooked mode the foreground editor also receives terminal Ctrl-C.
+    if (signal !== 'SIGINT' || !ui?.suspended) shutdown();
+  }
+  for (const signal of signals) process.on(signal, onSignal);
+  if (!ui && process.stdin.isTTY) input.on('close', shutdown);
+  if (!ui) input.on('SIGINT', interrupt);
 
   const handoff = handoffCommands({
-    cwd, print, input, tmux, findCodex,
-    previewText: text => process.stdout.write(text + '\n'),
+    cwd, print, input, tmux, findCodex, signal: lifetime.signal,
+    previewText: ui ? print : text => process.stdout.write(text + '\n'),
     draft: async focus => {
       if (focus.length > 16000) throw Error('Focus may contain up to 16,000 characters.');
       const session = store.getSession(id);
       const request = serializeContext(contextFor(store, session, focus, capture, { handoff: true }));
       turn = new AbortController();
-      print('Echo is drafting a Codex brief…');
+      if (ui) ui.status('Drafting a Codex brief…');
+      else print('Echo is drafting a Codex brief…');
       return (await ask(request, cwd, turn.signal)).reply;
     },
   });
@@ -214,10 +231,13 @@ export async function chat() {
     const [, name, value = ''] = line.match(/^\/(\S+)(?:\s+(.*))?$/) || [];
     if (customize(name, value) || await handoff(name, value)) return true;
     switch (name) {
-      case 'help': print(commands); break;
+      case 'help': if (ui) ui.help(); else print(commands); break;
       case 'quota': print(await presence.quota()); break;
       case 'history':
-        for (const row of store.getMessages(id).slice(-14)) print(`${row.role === 'user' ? 'You' : 'Echo'} › ${row.text}`);
+        for (const row of store.getMessages(id).slice(-14)) {
+          if (ui) ui.append(row.text, row.role);
+          else print(`${row.role === 'user' ? 'You' : 'Echo'} › ${row.text}`);
+        }
         break;
       case 'profile':
         if (value) store.set('workspaceProfile', value.slice(0, 4000));
@@ -291,8 +311,10 @@ export async function chat() {
     return true;
   }
 
-  print(`Echo · ${cwd}`);
-  print('Start a conversation or type /help. Ctrl-b opens workspace shortcuts.');
+  if (!ui) {
+    print(`Echo · ${cwd}`);
+    print('Start a conversation or type /help. Ctrl-b opens workspace shortcuts.');
+  }
   input.prompt();
   try {
     for await (const raw of input) {
@@ -301,6 +323,7 @@ export async function chat() {
         if (line.startsWith('/')) {
           if (!await command(line)) break;
         } else if (line) {
+          ui?.append(line, 'user');
           if (line.length > 16000) throw Error('Messages may contain up to 16,000 characters.');
           const session = store.getSession(id);
           const compatible = compatibleOptions(provider, key);
@@ -308,7 +331,8 @@ export async function chat() {
           if (compatible) context.workspaceAccess = false;
           const request = serializeContext(context);
           turn = new AbortController();
-          print('Echo is thinking…');
+          if (ui) ui.status('Thinking…');
+          else print('Echo is thinking…');
           const response = await ask(request, cwd, turn.signal, compatible, key);
           turn = undefined;
           capture = undefined;
@@ -329,7 +353,10 @@ export async function chat() {
             store.set(`lastReferences:${id}`, JSON.stringify(JSON.parse(request).references));
           });
           lastReply = response.reply;
-          print(`\nEcho › ${lastReply}\n`);
+          if (ui) {
+            ui.append(lastReply, 'assistant');
+            ui.status('Ready');
+          } else print(`\nEcho › ${lastReply}\n`);
           if (pending) print(`${pending} memory proposal(s) ready to review with /memory.`);
           if (store.get('autoVoice') === 'true') await audio.speak(lastReply, { languageCode: null });
         }
@@ -341,12 +368,12 @@ export async function chat() {
       input.prompt();
     }
   } finally {
-    input.off('close', shutdown);
+    if (!ui) input.off('close', shutdown);
     input.close();
     try {
       await Promise.all([audio.close(), presence.close()]);
     } finally {
-      for (const signal of signals) process.off(signal, shutdown);
+      for (const signal of signals) process.off(signal, onSignal);
       store.close();
     }
   }

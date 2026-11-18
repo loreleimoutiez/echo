@@ -1,6 +1,6 @@
 # Echo
 
-Echo is a conversational companion that lives in your terminal. Give it a personality, talk about whatever is on your mind, and choose what it remembers. The same workspace can hold Echo chats, interactive shells, and native Codex sessions in separate tabs.
+Echo is a terminal user interface (TUI) for talking with a companion alongside shell and native Codex tabs. Give Echo a personality, talk about whatever is on your mind, and choose what it remembers. Its full-screen chat has a scrollable conversation, a fixed message composer, and built-in keyboard help.
 
 ## What can I use Echo for?
 
@@ -25,7 +25,7 @@ Keep the source checkout in place. See the [installation guide](docs/guide.md#in
 
 ## Your first conversation
 
-Type a message and press Enter. Try `/identity Be curious, direct, and playful` to set a style, or `/personal I like talking about astronomy` to save a preference. Use `/memory` to review what Echo remembers and `/help` to see the commands.
+Type a message and press Enter. Try `/identity Be curious, direct, and playful` to set a style, or `/personal I like talking about astronomy` to save a preference. Use `/memory` to review what Echo remembers and **F1** or `/help` to open the command list. Press **Escape** to close help. Use the arrow keys or Page Up and Page Down to scroll the transcript while keeping your draft.
 
 Press **Ctrl-b**, release it, then press **t** for a shell, **Shift-c** for native Codex, or **e** for another Echo tab. Press **w** after **Ctrl-b** to choose a tab.
 

@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -22,7 +22,7 @@ function directory(cwd, value) {
   return resolved;
 }
 
-function editBrief(text, input) {
+async function editBrief(text, input, signal) {
   const temp = mkdtempSync(path.join(tmpdir(), 'echo-handoff-'));
   try {
     const file = path.join(temp, 'brief.md');
@@ -32,12 +32,21 @@ function editBrief(text, input) {
     try {
       if (raw) process.stdin.setRawMode(false);
       const editor = process.env.VISUAL || process.env.EDITOR || 'vi';
-      const result = spawnSync(editor, [file], { stdio: 'inherit' });
-      if (result.error) throw result.error;
-      if (result.status !== 0) throw Error('The editor did not finish successfully.');
+      await new Promise((resolve, reject) => {
+        const child = spawn(editor, [file], { stdio: 'inherit', signal });
+        let failure;
+        child.once('error', error => { failure = error; });
+        child.once('close', code => {
+          if (failure) reject(failure);
+          else if (code !== 0) reject(Error('The editor did not finish successfully.'));
+          else resolve();
+        });
+      });
     } finally {
-      if (raw) process.stdin.setRawMode(true);
-      input.resume();
+      if (!input.closed) {
+        if (raw) process.stdin.setRawMode(true);
+        input.resume();
+      }
     }
     return validateBrief(readBoundedUtf8(file, briefLimit, { ignoreBOM: true }));
   } finally {
@@ -57,7 +66,7 @@ export const handoffHelp = `/handoff [focus]       Draft a Codex brief and show 
 /handoff-send          Open native Codex with the draft
 /handoff-cancel        Discard the draft`;
 
-export function handoffCommands({ cwd, draft, print, previewText, input, tmux, findCodex }) {
+export function handoffCommands({ cwd, draft, print, previewText, input, tmux, findCodex, signal }) {
   let pending;
   function preview() {
     print(`Codex target: ${JSON.stringify(pending.target)}`);
@@ -82,7 +91,7 @@ export function handoffCommands({ cwd, draft, print, previewText, input, tmux, f
         preview();
         break;
       case 'handoff-edit':
-        pending.text = editBrief(pending.text, input);
+        pending.text = await editBrief(pending.text, input, signal);
         preview();
         break;
       case 'handoff-target':
