@@ -1,0 +1,111 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import path from 'node:path';
+import { readBoundedUtf8 } from './imports.mjs';
+
+const briefLimit = 16_000;
+
+function validateBrief(text) {
+  if (typeof text !== 'string' || !text.isWellFormed() || !text.trim()
+    || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text)
+    || Buffer.byteLength(text) > briefLimit) {
+    throw Error(`The Codex brief must be nonempty UTF-8 text of at most ${briefLimit} bytes without terminal control characters.`);
+  }
+  return text;
+}
+
+function directory(cwd, value) {
+  const resolved = realpathSync(path.resolve(cwd, value === '~' ? homedir()
+    : value.startsWith('~/') ? path.join(homedir(), value.slice(2)) : value));
+  if (!statSync(resolved).isDirectory()) throw Error('Choose a project directory.');
+  return resolved;
+}
+
+function editBrief(text, input) {
+  const temp = mkdtempSync(path.join(tmpdir(), 'echo-handoff-'));
+  try {
+    const file = path.join(temp, 'brief.md');
+    writeFileSync(file, text, { mode: 0o600 });
+    const raw = process.stdin.isRaw;
+    input.pause();
+    try {
+      if (raw) process.stdin.setRawMode(false);
+      const editor = process.env.VISUAL || process.env.EDITOR || 'vi';
+      const result = spawnSync(editor, [file], { stdio: 'inherit' });
+      if (result.error) throw result.error;
+      if (result.status !== 0) throw Error('The editor did not finish successfully.');
+    } finally {
+      if (raw) process.stdin.setRawMode(true);
+      input.resume();
+    }
+    return validateBrief(readBoundedUtf8(file, briefLimit, { ignoreBOM: true }));
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+// tmux's argv parser treats a final semicolon as a command separator.
+function tmuxArgument(value) {
+  return value.endsWith(';') ? value.slice(0, -1) + '\\;' : value;
+}
+
+export const handoffHelp = `/handoff [focus]       Draft a Codex brief and show its preview
+/handoff-preview       Show the draft and target directory
+/handoff-edit          Edit the multiline draft and show the result
+/handoff-target <path> Change the target project directory
+/handoff-send          Open native Codex with the draft
+/handoff-cancel        Discard the draft`;
+
+export function handoffCommands({ cwd, draft, print, previewText, input, tmux, findCodex }) {
+  let pending;
+  function preview() {
+    print(`Codex target: ${JSON.stringify(pending.target)}`);
+    print('--- Codex brief ---');
+    previewText(pending.text);
+    print('--- End of brief ---');
+  }
+
+  return async (name, value) => {
+    if (name !== 'handoff' && !['handoff-preview', 'handoff-edit', 'handoff-target',
+      'handoff-send', 'handoff-cancel'].includes(name)) return false;
+    if (value && name !== 'handoff' && name !== 'handoff-target') throw Error(`Usage: /${name}`);
+    if (name === 'handoff') {
+      const target = pending?.target ?? directory(cwd, cwd);
+      pending = { text: validateBrief(await draft(value)), target };
+      preview();
+      return true;
+    }
+    if (!pending) throw Error('Create a Codex brief with /handoff first.');
+    switch (name) {
+      case 'handoff-preview':
+        preview();
+        break;
+      case 'handoff-edit':
+        pending.text = editBrief(pending.text, input);
+        preview();
+        break;
+      case 'handoff-target':
+        if (!value) throw Error('Usage: /handoff-target <path>');
+        pending.target = directory(cwd, value);
+        preview();
+        break;
+      case 'handoff-send': {
+        const target = directory(cwd, pending.target);
+        if (target !== pending.target) throw Error('The target moved. Choose it again with /handoff-target.');
+        const executable = findCodex();
+        // -c expands tmux formats. Double literal hash marks before passing the path.
+        tmux(['new-window', '-t', 'echo:', '-c', tmuxArgument(target.replaceAll('#', '##')),
+          '-n', 'Codex', tmuxArgument(executable), '--', tmuxArgument(pending.text)]);
+        pending = undefined;
+        print('Brief sent to Codex.');
+        break;
+      }
+      case 'handoff-cancel':
+        pending = undefined;
+        print('Codex brief discarded.');
+        break;
+    }
+    return true;
+  };
+}

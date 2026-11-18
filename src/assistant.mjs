@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { contextFor, serializeContext } from './assistant-context.mjs';
 import { customizationCommands, customizationHelp } from './chat-customization.mjs';
+import { handoffCommands, handoffHelp } from './handoff.mjs';
 import { Audio } from './audio.mjs';
 import { DEFAULT_IDENTITY, DEFAULT_PROFILE, Store } from './store.mjs';
 
@@ -33,6 +34,7 @@ ${customizationHelp}
 /summary [text]        View or replace the rolling summary
 /tabs                  List workspace tabs
 /capture <index>       Attach a tab's recent output to your next turn
+${handoffHelp}
 /speak                 Play the last Echo reply using ElevenLabs
 /voice                 Toggle automatic voice playback
 /quit                  Close this chat tab
@@ -40,15 +42,20 @@ ${customizationHelp}
 Ctrl-b t opens a shell, Ctrl-b Shift-c opens Codex, Ctrl-b e opens Echo,
 and Ctrl-b w lists tabs. Use a shell to open tabs in other directories.`;
 
-async function ask(request, cwd, signal) {
+function findCodex() {
   const lookup = spawnSync('which', ['codex'], { encoding: 'utf8' });
-  if (lookup.status !== 0) throw Error('Codex CLI is required for the AWF provider.');
+  if (lookup.status !== 0) throw Error('Codex CLI is required and must be on PATH.');
+  return path.resolve(lookup.stdout.replace(/\n$/, ''));
+}
+
+async function ask(request, cwd, signal) {
+  const executable = findCodex();
   const storage = mkdtempSync(path.join(tmpdir(), 'echo-awf-'));
   const env = {
     ...process.env,
     AWF_AUDIT_LOG: 'off',
     PATH: `${path.join(root, 'providers')}:${process.env.PATH}`,
-    ECHO_CODEX_EXECUTABLE: lookup.stdout.trim(),
+    ECHO_CODEX_EXECUTABLE: executable,
   };
   delete env.ELEVENLABS_API_KEY;
   try {
@@ -115,6 +122,19 @@ export async function chat() {
   const input = createInterface({ input: process.stdin, output: process.stdout, prompt: 'You › ' });
   input.on('SIGINT', () => turn ? turn.abort() : input.close());
 
+  const handoff = handoffCommands({
+    cwd, print, input, tmux, findCodex,
+    previewText: text => process.stdout.write(text + '\n'),
+    draft: async focus => {
+      if (focus.length > 16000) throw Error('Focus may contain up to 16,000 characters.');
+      const session = store.getSession(id);
+      const request = serializeContext(contextFor(store, session, focus, capture, { handoff: true }));
+      turn = new AbortController();
+      print('Echo is drafting a Codex brief…');
+      return (await ask(request, cwd, turn.signal)).reply;
+    },
+  });
+
   function memory(identifier) {
     const visible = [...store.memories(cwd), ...store.memories(cwd, { pending: true })];
     const matches = visible.filter(row => identifier && row.id.startsWith(identifier));
@@ -124,7 +144,7 @@ export async function chat() {
 
   async function command(line) {
     const [, name, value = ''] = line.match(/^\/(\S+)(?:\s+(.*))?$/) || [];
-    if (customize(name, value)) return true;
+    if (customize(name, value) || await handoff(name, value)) return true;
     switch (name) {
       case 'help': print(commands); break;
       case 'history':

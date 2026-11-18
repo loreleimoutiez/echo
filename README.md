@@ -56,6 +56,20 @@ Type a message in an Echo tab and press Enter. Use `/help` for the complete comm
 
 Projects are keyed by their starting directory. Open Echo from a consistent project root to keep its project history, brief, and memories together.
 
+## Hand off a brief to Codex
+
+Use `/handoff [focus]` to ask Echo to draft a Codex brief from the current conversation, product vision, and relevant project context. Echo previews the brief and its target directory, which defaults to the current chat project. Drafts live in the open chat and stay out of its transcript, summary, and memory proposals.
+
+| Command | Action |
+| --- | --- |
+| `/handoff-preview` | Show the exact multiline brief and its target |
+| `/handoff-edit` | Edit the brief in a private temporary file, then preview the saved text |
+| `/handoff-target <path>` | Select an existing directory and preview its resolved path. Relative paths start at the chat project. |
+| `/handoff-send` | Send the brief as the opening prompt in a new interactive Codex tab with your normal CLI permissions |
+| `/handoff-cancel` | Discard the draft |
+
+Editing uses the executable named by `VISUAL`, then `EDITOR`, or defaults to `vi`. Briefs must be valid UTF-8 and fit within 16,000 bytes. Only `/handoff-send` opens Codex. A successful launch clears the draft. If launch fails, you can preview, edit, or retry it.
+
 ## Personality and lorebooks
 
 Use `/identity` to view Echo's active working style or `/identity <text>` to edit it directly. For multiline Markdown, run `/persona-import <file.md>` to preview it, then `/persona-activate` to save and use the preview across projects. Personality files may contain up to 4,000 characters and 16,000 UTF-8 bytes.

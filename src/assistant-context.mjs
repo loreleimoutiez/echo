@@ -2,17 +2,19 @@ import { activeCards, relevantMemories } from './context.mjs';
 
 export const defaultPersona = 'Be warm, candid, curious, and pragmatic. Think through tradeoffs with me and challenge assumptions when it helps. Match the depth of the task.';
 
-export function contextFor(store, session, message, capture) {
+export function contextFor(store, session, message, capture, { handoff = false } = {}) {
   const history = store.getMessages(session.id).filter(row => row.status === 'completed').slice(-14);
+  const query = handoff ? [message, ...history.filter(row => row.role === 'user').map(row => row.text)].join('\n') : message;
   return {
+    ...(handoff ? { mode: 'handoff' } : {}),
     persona: (store.get('workspacePersona') || defaultPersona).slice(0, 4000),
     userProfile: store.get('workspaceProfile').slice(0, 4000),
     project: session.cwd,
     productBrief: (store.card(`vision-${session.id}`)?.text || '').slice(0, 8000),
     summary: session.summary.slice(0, 3000),
-    memories: relevantMemories(store.memories(session.cwd), message, 16)
+    memories: relevantMemories(store.memories(session.cwd), query, 16)
       .map(({ scope, text }) => ({ scope, text: text.slice(0, 800) })),
-    references: activeCards(store.cards(session.cwd).filter(card => card.id !== `vision-${session.id}`), message)
+    references: activeCards(store.cards(session.cwd).filter(card => card.id !== `vision-${session.id}`), query)
       .slice(0, 4)
       .map(({ id, title, text }) => ({ ...(id ? { id } : {}), title, text: text.slice(0, 1500).toWellFormed() })),
     history: history.map(({ role, text }) => ({ role, text: text.slice(0, 1800) })),

@@ -7,7 +7,11 @@ function localText(cwd, filename, extensions, limit) {
   if (!filename || !extensions.includes(path.extname(filename).toLowerCase())) {
     throw Error(`Choose a local ${extensions.join(' or ')} file.`);
   }
-  const fd = openSync(path.resolve(cwd, filename), constants.O_RDONLY | constants.O_NONBLOCK);
+  return readBoundedUtf8(path.resolve(cwd, filename), limit);
+}
+
+export function readBoundedUtf8(filename, limit, { ignoreBOM = false } = {}) {
+  const fd = openSync(filename, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const info = fstatSync(fd);
     if (!info.isFile() || info.size > limit) throw Error(`Choose a regular file of at most ${limit} bytes.`);
@@ -19,7 +23,7 @@ function localText(cwd, filename, extensions, limit) {
       length += count;
     }
     if (length > limit) throw Error(`The file exceeds ${limit} bytes.`);
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length));
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM }).decode(bytes.subarray(0, length));
   } finally {
     closeSync(fd);
   }
