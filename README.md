@@ -2,18 +2,23 @@
 
 Echo is a terminal workspace and a long-term working partner. Talk with Echo about product direction, decisions, learning, or day-to-day work. Open native Codex and interactive shells in tabs alongside the conversation.
 
-## Start
+## Install on Linux
 
-Install Node.js 22.13 or newer, npm, tmux 3.4 or newer, AWF, and the Codex CLI. Run `codex login` so the AWF provider can use your account. The workspace was verified with AWF v0.11.10-2-g62550c8.
+Make Node.js 22.13 or newer, npm, tmux 3.4 or newer, AWF, and the Codex CLI available on your shell's `PATH`. If you use nvm, select your Node version before running the installer. Echo needs a Codex login to use the AWF provider. Run `codex login` separately if needed. The workspace was verified with AWF v0.11.10-2-g62550c8.
 
-From this directory:
+From the source checkout, run:
 
 ```sh
-npm ci
-./start.sh
+./install.sh
 ```
 
-`npm start` launches the same workspace from the package directory. To make `echo-tui` available in your shell, add this project's `bin` directory to `PATH`. Keep the name `echo-tui` to avoid colliding with the shell's built-in `echo`.
+The installer runs `npm ci` in the checkout, installs the command in `$HOME/.local/bin`, and adds **Echo** to your desktop application menu. The launcher is stored in `${XDG_DATA_HOME:-$HOME/.local/share}/applications`. It opens Echo in a terminal in your home directory and uses the tool locations found during installation, including Node installed through nvm.
+
+Run `echo-tui` from a project directory to start there. If `$HOME/.local/bin` is missing from your shell's `PATH`, run `"$HOME/.local/bin/echo-tui"` directly or add that directory to your shell configuration.
+
+Keep the source checkout at its installed location. Both the command and the desktop launcher use files there. To update, update the same checkout and rerun `./install.sh`. Rerun it after changing where your prerequisites are installed, such as when switching Node versions with nvm.
+
+For direct use from the source checkout, `./start.sh` and `npm start` also launch Echo after dependencies are installed.
 
 ## Work with tabs
 
