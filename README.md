@@ -4,7 +4,7 @@ Echo is a persistent conversational companion and work partner with an editable 
 
 ## Install on Linux
 
-Make Node.js 22.13 or newer, npm, tmux 3.4 or newer, AWF, and the Codex CLI available on your shell's `PATH`. If you use nvm, select your Node version before running the installer. Echo needs a Codex login to use the AWF provider. Run `codex login` separately if needed. The workspace was verified with AWF v0.11.10-2-g62550c8.
+Make Node.js 22.13 or newer, npm, tmux 3.4 or newer, AWF, and the Codex CLI available on your shell's `PATH`. If you use nvm, select your Node version before running the installer. Run `codex login` for default chat, handoff drafting, and Codex account usage. Compatible chat can run without a Codex login. The workspace was verified with AWF v0.11.10-2-g62550c8.
 
 From the source checkout, run:
 
@@ -55,6 +55,21 @@ Type a message in an Echo tab and press Enter. Use `/help` for the complete comm
 - `/tabs` lists workspace tabs. `/capture <index>` includes recent terminal output in your next message.
 
 Projects are keyed by their starting directory. Open Echo from a consistent project root to keep its project history, brief, and memories together.
+
+## Choose an ordinary chat provider
+
+Echo defaults to `ECHO_CHAT_PROVIDER=codex`. AWF runs Codex and lets Codex select its model. To use a Chat Completions backend for ordinary chat, set these variables in the shell environment or in `.env.local` at the root of the Echo checkout, then reopen the chat tab. Shell values take precedence over the file.
+
+```dotenv
+ECHO_CHAT_PROVIDER=openai-compatible
+ECHO_CHAT_BASE_URL=https://openrouter.ai/api/v1
+ECHO_CHAT_MODEL=your-provider-model-id
+ECHO_CHAT_API_KEY=your-provider-api-key
+```
+
+Use the API base URL up to the version path. AWF adds `/chat/completions`. Echo accepts HTTPS endpoints and explicit HTTP loopback endpoints such as `http://127.0.0.1:11434/v1`. A loopback server that allows unauthenticated requests can use an empty key. Echo supplies the key as `OPENAI_API_KEY` in the compatible AWF child process only.
+
+The selected backend receives the same Echo prompt and context, including the persona, relevant memories and lorebook entries, recent history, and any attached terminal capture. Echo saves replies, summaries, and memory proposals and handles audio the same way with either provider. Compatible chat reports provider errors directly and uses the selected backend's quota. `/handoff` drafting and native Codex tabs use Codex. `/quota` reports Codex usage on demand.
 
 ## Hand off a brief to Codex
 
@@ -116,11 +131,11 @@ The Echo tab shows a small ripple in the tmux status bar while ffplay is playing
 
 ## Codex usage
 
-The Echo tab shows the remaining percentage for the Codex usage window closest to its limit, alongside its duration. Echo checks when the tab opens and every five minutes using the Codex app server's account rate-limit read. Use `/quota` to refresh and show all available windows, including from chat outside tmux. The indicator shows “Codex quota unavailable” if Echo cannot obtain valid window data.
+With default Codex chat, the Echo tab shows the remaining percentage for the Codex usage window closest to its limit, alongside its duration. Echo checks when the tab opens and every five minutes using the Codex app server's account rate-limit read. Use `/quota` to refresh and show all available windows, including from chat outside tmux. The indicator shows “Codex quota unavailable” if Echo cannot obtain valid window data.
 
 ## How AWF fits
 
-The [assistant workflow](workflows/assistant.yaml) runs a structured conversation turn through AWF's Codex provider. Each turn receives the persona, project brief, relevant approved memories, reference notes, summary, and recent messages. Echo displays the reply, updates the summary, and queues any proposed memories for review. Echo's provider runs with a read-only sandbox and a headless approval policy. Native Codex tabs use their normal CLI settings and history.
+The [assistant workflow](workflows/assistant.yaml) runs a structured conversation turn through the selected AWF provider. Each turn receives the persona, project brief, relevant approved memories, reference notes, summary, and recent messages. Echo displays the reply, updates the summary, and queues any proposed memories for review. Echo's AWF Codex provider runs with a read-only sandbox and a headless approval policy. Native Codex tabs use their normal CLI settings and history.
 
 When the serialized context grows too large, Echo removes older messages first, then trims other background context as needed. The current message is sent in full, and the persona and product brief take priority over older context. Saved history and memories stay available locally.
 

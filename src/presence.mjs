@@ -68,7 +68,7 @@ function tmuxStatus() {
   };
 }
 
-export function createPresence({ status = tmuxStatus(), read = readCodexQuota, frameInterval = 160 } = {}) {
+export function createPresence({ status = tmuxStatus(), read = readCodexQuota, frameInterval = 160, autoQuota = true } = {}) {
   const controller = new AbortController();
   let check;
   let wave;
@@ -86,7 +86,7 @@ export function createPresence({ status = tmuxStatus(), read = readCodexQuota, f
     return check;
   }
   let timer;
-  if (status) {
+  if (status && autoQuota) {
     status('@echo_quota', 'Codex quota …');
     void refresh();
     timer = setInterval(refresh, quotaInterval).unref();

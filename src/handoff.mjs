@@ -96,7 +96,7 @@ export function handoffCommands({ cwd, draft, print, previewText, input, tmux, f
         const executable = findCodex();
         // -c expands tmux formats. Double literal hash marks before passing the path.
         tmux(['new-window', '-t', 'echo:', '-c', tmuxArgument(target.replaceAll('#', '##')),
-          '-n', 'Codex', tmuxArgument(executable), '--', tmuxArgument(pending.text)]);
+          '-n', 'Codex', 'env', '-u', 'ECHO_CHAT_API_KEY', tmuxArgument(executable), '--', tmuxArgument(pending.text)]);
         pending = undefined;
         print('Brief sent to Codex.');
         break;

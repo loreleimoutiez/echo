@@ -14,6 +14,7 @@ import {createUI} from './ui.mjs';
 
 const root=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 for(const name of ['.env.local','.env']){const file=path.join(root,name);if(existsSync(file))process.loadEnvFile(file);}
+delete process.env.ECHO_CHAT_API_KEY;
 process.umask(0o077);
 let args;
 try{args=parseArgs({options:{help:{type:'boolean',short:'h'},demo:{type:'boolean'},doctor:{type:'boolean'},project:{type:'string',short:'p'},resume:{type:'string',short:'r'}}}).values;}catch(e){console.error(e.message);process.exit(2);}

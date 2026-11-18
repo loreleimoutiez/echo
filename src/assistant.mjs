@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,28 +50,68 @@ function findCodex() {
   return path.resolve(lookup.stdout.replace(/\n$/, ''));
 }
 
-async function ask(request, cwd, signal) {
-  const executable = findCodex();
-  const storage = mkdtempSync(path.join(tmpdir(), 'echo-awf-'));
-  const env = {
-    ...process.env,
-    AWF_AUDIT_LOG: 'off',
-    PATH: `${path.join(root, 'providers')}:${process.env.PATH}`,
-    ECHO_CODEX_EXECUTABLE: executable,
-  };
-  delete env.ELEVENLABS_API_KEY;
+const workflowPath = path.join(root, 'workflows/assistant.yaml');
+
+function compatibleOptions(provider, key) {
+  if (provider === 'codex') return;
+  if (provider !== 'openai-compatible') {
+    throw Error('ECHO_CHAT_PROVIDER must be codex or openai-compatible.');
+  }
+  let url;
   try {
+    url = new URL(process.env.ECHO_CHAT_BASE_URL);
+  } catch {
+    throw Error('Set ECHO_CHAT_BASE_URL to a Chat Completions API base URL.');
+  }
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (!(url.protocol === 'https:' || (loopback && url.protocol === 'http:'))
+      || url.username || url.password || url.search || url.hash || /[?#]/.test(url.href)) {
+    throw Error('ECHO_CHAT_BASE_URL must use HTTPS or loopback HTTP, with no credentials, query, or fragment.');
+  }
+  const model = process.env.ECHO_CHAT_MODEL?.trim();
+  if (!model || model.includes('{{')) throw Error('Set ECHO_CHAT_MODEL to a valid model identifier.');
+  if (!key && !loopback) throw Error('Set ECHO_CHAT_API_KEY for the compatible provider.');
+  if (key && (url.href.includes(key) || model.includes(key))) {
+    throw Error('Keep ECHO_CHAT_API_KEY separate from the base URL and model.');
+  }
+  return { base_url: url.href.replace(/\/+$/, ''), model };
+}
+
+async function ask(request, cwd, signal, compatible, key) {
+  const executable = compatible ? undefined : findCodex();
+  const storage = mkdtempSync(path.join(tmpdir(), 'echo-awf-'));
+  const env = { ...process.env, AWF_AUDIT_LOG: 'off' };
+  delete env.ELEVENLABS_API_KEY;
+  delete env.ECHO_CHAT_API_KEY;
+  try {
+    let workflow = workflowPath;
+    let args = [];
+    if (compatible) {
+      workflow = path.join(storage, 'assistant.yaml');
+      const template = readFileSync(workflowPath, 'utf8');
+      // JSON flow mappings are valid YAML and quote both option values.
+      const generated = template.replace(/^    provider: codex$/m, () =>
+        '    provider: openai_compatible\n    options: ' + JSON.stringify(compatible));
+      if (generated === template) throw Error('The Echo workflow is missing its provider declaration.');
+      writeFileSync(workflow, generated, { mode: 0o600 });
+      env.OPENAI_API_KEY = key;
+      args = ['--skip-plugins'];
+    } else {
+      env.PATH = `${path.join(root, 'providers')}:${process.env.PATH}`;
+      env.ECHO_CODEX_EXECUTABLE = executable;
+    }
     let result;
     try {
       result = await execute('awf', [
-        '--no-color', '--storage', storage, 'run', path.join(root, 'workflows/assistant.yaml'),
+        '--no-color', '--storage', storage, 'run', workflow, ...args,
         '--input', `context=${request}`,
       ], {
-        cwd, signal, maxBuffer: 2 * 1024 * 1024, env,
+        cwd: compatible ? storage : cwd, signal, maxBuffer: 2 * 1024 * 1024, env,
       });
     } catch (error) {
       if (signal.aborted) throw Error('Turn cancelled.');
       if (error.code === 'ENOENT') throw Error('AWF is required and must be on PATH.');
+      if (compatible) throw Error('AWF compatible chat failed. Check the endpoint, model, and credentials.');
       const runId = error.stdout?.match(/^Workflow ID: ([\da-f-]+)\s*$/m)?.[1];
       const statePath = runId && path.join(storage, 'states', `${runId}.json`);
       const step = statePath && existsSync(statePath)
@@ -81,8 +121,17 @@ async function ask(request, cwd, signal) {
     }
     const id = result.stdout.match(/^Workflow ID: ([\da-f-]+)\s*$/m)?.[1];
     if (!id) throw Error('AWF did not report a workflow ID.');
-    const state = JSON.parse(readFileSync(path.join(storage, 'states', `${id}.json`), 'utf8'));
+    let state;
+    try {
+      state = JSON.parse(readFileSync(path.join(storage, 'states', `${id}.json`), 'utf8'));
+    } catch (error) {
+      if (compatible) throw Error('AWF did not return a readable chat result.');
+      throw error;
+    }
     const response = state.States?.reply?.JSON;
+    if (compatible && key && JSON.stringify(response)?.includes(JSON.stringify(key).slice(1, -1))) {
+      throw Error('The compatible provider returned an unsafe reply.');
+    }
     if (state.Status !== 'completed' || typeof response?.reply !== 'string' || !response.reply.trim()) {
       throw Error('AWF returned no usable Echo reply.');
     }
@@ -105,6 +154,9 @@ export async function chat() {
     const file = path.join(root, name);
     if (existsSync(file)) process.loadEnvFile(file);
   }
+  const provider = process.env.ECHO_CHAT_PROVIDER ?? 'codex';
+  const key = process.env.ECHO_CHAT_API_KEY?.trim() ?? '';
+  delete process.env.ECHO_CHAT_API_KEY;
   const cwd = process.cwd();
   const store = new Store(process.env.ECHO_DATA_DIR || path.join(root, '.data'));
   for (const [key, previous, previousDefault] of [
@@ -121,7 +173,7 @@ export async function chat() {
   let capture;
   let turn;
   const input = createInterface({ input: process.stdin, output: process.stdout, prompt: 'You › ' });
-  const presence = createPresence();
+  const presence = createPresence({ autoQuota: provider === 'codex' });
   const audio = new Audio(store, { onPlayback: presence.playback });
   function shutdown() {
     turn?.abort();
@@ -251,10 +303,13 @@ export async function chat() {
         } else if (line) {
           if (line.length > 16000) throw Error('Messages may contain up to 16,000 characters.');
           const session = store.getSession(id);
-          const request = serializeContext(contextFor(store, session, line, capture));
+          const compatible = compatibleOptions(provider, key);
+          const context = contextFor(store, session, line, capture);
+          if (compatible) context.workspaceAccess = false;
+          const request = serializeContext(context);
           turn = new AbortController();
           print('Echo is thinking…');
-          const response = await ask(request, cwd, turn.signal);
+          const response = await ask(request, cwd, turn.signal, compatible, key);
           turn = undefined;
           capture = undefined;
           let pending = 0;

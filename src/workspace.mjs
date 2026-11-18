@@ -43,7 +43,8 @@ try {
     const cwd = realpathSync(directory === '~' ? homedir() : directory || process.cwd());
     if (!statSync(cwd).isDirectory()) throw Error('Choose a directory.');
     const title = { shell: 'Shell', codex: 'Codex', assistant: 'Echo' }[mode || 'assistant'];
-    const command = { Shell: [], Codex: ['codex'], Echo: ['echo-tui', '_chat'] }[title];
+    const command = { Shell: [], Codex: ['env', '-u', 'ECHO_CHAT_API_KEY', 'codex'], Echo: ['echo-tui', '_chat'] }[title];
+    if (title === 'Codex') delete process.env.ECHO_CHAT_API_KEY;
     if (socket) {
       process.exitCode = terminal(['-L', socket, 'new-window', '-t', 'echo:', '-c', cwd, '-n', title, ...command]);
     } else {
