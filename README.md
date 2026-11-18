@@ -51,11 +51,36 @@ Type a message in an Echo tab and press Enter. Use `/help` for the complete comm
 
 Projects are keyed by their starting directory. Open Echo from a consistent project root to keep its project history, brief, and memories together.
 
+## Personality and lorebooks
+
+Use `/identity` to view Echo's active working style or `/identity <text>` to edit it directly. For multiline Markdown, run `/persona-import <file.md>` to preview it, then `/persona-activate` to save and use the preview across projects. Personality files may contain up to 4,000 characters and 16,000 UTF-8 bytes.
+
+Run `/lorebook-import <file.json>` to preview a UTF-8 JSON lorebook and `/lorebook-activate` to save and enable its entries. Paths are relative to the chat's project directory and may contain spaces. Absolute paths also work. Previews last for the current chat process, and activation uses the version you previewed.
+
+```json
+{
+  "title": "Product notes",
+  "scope": "project",
+  "entries": [
+    {"title": "Release checklist", "text": "Run the offline suite before a release.", "keywords": ["release", "deploy"]},
+    {"title": "Core audience", "text": "The first release serves small teams.", "keywords": []}
+  ]
+}
+```
+
+Use `"project"` to limit a book to the current directory or `"personal"` to make it available in every project. An empty `keywords` array makes an entry eligible on every turn. Otherwise, any keyword appearing in the current message makes it eligible. Matches ignore case and accents and can occur within a word. A file may contain up to 128,000 bytes and 1–50 entries. Titles are limited to 120 characters, entry text to 1,500 characters, and each entry can have up to 20 keywords of up to 80 characters each. Keywords cannot contain commas.
+
+- `/lorebooks` shows visible books and entries with their IDs.
+- `/lorebook-edit <book-id> <personal|project> <title>` updates a book's title and scope.
+- `/lore-entry-edit <entry-id> <entry JSON>` replaces an entry using a single-line JSON object with the same three fields as the example.
+- `/lorebook-remove <book-id>` removes a book and its entries. `/lore-entry-remove <entry-id>` removes one entry.
+- `/references-used` shows the reference excerpts actually sent on this chat's last successful AWF turn. Echo sends at most four eligible references and may drop some to fit the context byte budget. The record persists between launches.
+
 ## Voice
 
 Set `ELEVENLABS_API_KEY` in the environment or in a local `.env.local` file. Optionally set `ELEVENLABS_VOICE_ID` to choose a different voice. Install `ffplay` for playback.
 
-Use `/speak` to play the latest response or `/voice` to toggle automatic playback. ElevenLabs receives the reply text when playback is requested.
+Use `/voice-id` to view the saved voice ID or `/voice-id <id>` to update it. If set, `ELEVENLABS_VOICE_ID` takes precedence during playback. Use `/speak` to play the latest response or `/voice` to toggle automatic playback. ElevenLabs receives the reply text when playback is requested.
 
 ## How AWF fits
 

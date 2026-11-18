@@ -2,6 +2,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync,chmodSync,readFileSync,existsSync} from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {bookDetails,loreEntry} from './imports.mjs';
 
 export const DEFAULT_IDENTITY = `Tu t'appelles Echo. Tu es un partenaire de travail fiable, curieux et pédagogue.
 Tu aides à comprendre, décider et construire. Tu réponds en français, naturellement, sans flatterie.
@@ -26,6 +27,12 @@ export class Store {
       CREATE INDEX IF NOT EXISTS messages_session ON messages(session_id,created);
       CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY,scope TEXT NOT NULL,cwd TEXT NOT NULL DEFAULT '',text TEXT NOT NULL,state TEXT NOT NULL,source TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS cards(id TEXT PRIMARY KEY,title TEXT NOT NULL,keywords TEXT NOT NULL,text TEXT NOT NULL,cwd TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1);
+      CREATE TABLE IF NOT EXISTS lorebooks(id TEXT PRIMARY KEY,title TEXT NOT NULL,cwd TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS lorebook_entries(
+        card_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+        book_id TEXT NOT NULL REFERENCES lorebooks(id)
+      );
+      CREATE INDEX IF NOT EXISTS lorebook_entries_book ON lorebook_entries(book_id);
       CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(id UNINDEXED,text,tokenize='unicode61 remove_diacritics 2');
       CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN INSERT INTO message_search(id,text) VALUES(new.id,new.text); END;
       CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF text ON messages BEGIN DELETE FROM message_search WHERE id=old.id; INSERT INTO message_search(id,text) VALUES(new.id,new.text); END;
@@ -81,5 +88,74 @@ export class Store {
     this.db.prepare(`INSERT INTO cards VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,keywords=excluded.keywords,text=excluded.text,cwd=excluded.cwd,enabled=excluded.enabled`).run(id,title,keywords,text,cwd,Number(!!enabled));return id;
   }
   deleteCard(id){this.db.prepare('DELETE FROM cards WHERE id=?').run(id);}
+  transaction(action) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = action();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  lorebooks(cwd) {
+    return this.db.prepare("SELECT * FROM lorebooks WHERE cwd='' OR cwd=? ORDER BY rowid").all(cwd);
+  }
+  loreEntries(bookId) {
+    return this.db.prepare('SELECT cards.* FROM lorebook_entries JOIN cards ON cards.id=card_id WHERE book_id=? ORDER BY cards.rowid').all(bookId);
+  }
+  isLoreEntry(id) {
+    return Boolean(this.db.prepare('SELECT 1 FROM lorebook_entries WHERE card_id=?').get(id));
+  }
+  activateLorebook(book, cwd) {
+    const { title, scope } = bookDetails(book);
+    if (!Array.isArray(book.entries) || !book.entries.length || book.entries.length > 50) {
+      throw Error('A lorebook must contain 1 to 50 entries.');
+    }
+    const entries = book.entries.map(loreEntry);
+    const project = scope === 'personal' ? '' : cwd;
+    const id = randomUUID();
+    return this.transaction(() => {
+      this.db.prepare('INSERT INTO lorebooks VALUES(?,?,?)').run(id, title, project);
+      for (const entry of entries) {
+        const cardId = this.saveCard({ ...entry, keywords: entry.keywords.join(','), cwd: project });
+        this.db.prepare('INSERT INTO lorebook_entries VALUES(?,?)').run(cardId, id);
+      }
+      return id;
+    });
+  }
+  visibleLorebook(id, cwd) {
+    const book = this.db.prepare("SELECT * FROM lorebooks WHERE id=? AND (cwd='' OR cwd=?)").get(id, cwd);
+    if (!book) throw Error('Lorebook is unavailable in this project.');
+    return book;
+  }
+  editLorebook(id, cwd, details) {
+    const { title, scope } = bookDetails(details);
+    const project = scope === 'personal' ? '' : cwd;
+    this.transaction(() => {
+      this.visibleLorebook(id, cwd);
+      this.db.prepare('UPDATE lorebooks SET title=?,cwd=? WHERE id=?').run(title, project, id);
+      this.db.prepare('UPDATE cards SET cwd=? WHERE id IN (SELECT card_id FROM lorebook_entries WHERE book_id=?)').run(project, id);
+    });
+  }
+  removeLorebook(id, cwd) {
+    this.transaction(() => {
+      this.visibleLorebook(id, cwd);
+      this.db.prepare('DELETE FROM cards WHERE id IN (SELECT card_id FROM lorebook_entries WHERE book_id=?)').run(id);
+      this.db.prepare('DELETE FROM lorebooks WHERE id=?').run(id);
+    });
+  }
+  changeLoreEntry(id, cwd, value) {
+    const entry = value === undefined ? undefined : loreEntry(value);
+    this.transaction(() => {
+      const card = this.card(id);
+      if (!card || !this.isLoreEntry(id) || (card.cwd && card.cwd !== cwd)) {
+        throw Error('Lorebook entry is unavailable in this project.');
+      }
+      if (entry) this.saveCard({ ...card, ...entry, keywords: entry.keywords.join(',') });
+      else this.deleteCard(id);
+    });
+  }
   close(){this.db.close();}
 }

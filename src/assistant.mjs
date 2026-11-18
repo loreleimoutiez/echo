@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
-import { contextFor, defaultPersona, serializeContext } from './assistant-context.mjs';
+import { contextFor, serializeContext } from './assistant-context.mjs';
+import { customizationCommands, customizationHelp } from './chat-customization.mjs';
 import { Audio } from './audio.mjs';
 import { DEFAULT_IDENTITY, DEFAULT_PROFILE, Store } from './store.mjs';
 
@@ -21,7 +22,8 @@ const commands = `/help                  Show chat and workspace shortcuts
 /vision [text]         View or set this project's product brief
 /reference <title> | <keywords> | <text>
                        Save a project reference (comma-separated keywords)
-/references            List project references
+/references            List available references
+${customizationHelp}
 /remember <text>       Save a project memory
 /personal <text>       Save a personal memory
 /memory                Review saved memories and pending proposals
@@ -38,10 +40,9 @@ const commands = `/help                  Show chat and workspace shortcuts
 Ctrl-b t opens a shell, Ctrl-b Shift-c opens Codex, Ctrl-b e opens Echo,
 and Ctrl-b w lists tabs. Use a shell to open tabs in other directories.`;
 
-async function ask(context, cwd, signal) {
+async function ask(request, cwd, signal) {
   const lookup = spawnSync('which', ['codex'], { encoding: 'utf8' });
   if (lookup.status !== 0) throw Error('Codex CLI is required for the AWF provider.');
-  const request = serializeContext(context);
   const storage = mkdtempSync(path.join(tmpdir(), 'echo-awf-'));
   const env = {
     ...process.env,
@@ -107,6 +108,7 @@ export async function chat() {
   const audio = new Audio(store);
   const id = `workspace-${createHash('sha256').update(cwd).digest('hex')}`;
   store.session(id, 'Echo', cwd);
+  const customize = customizationCommands(store, cwd, id, print);
   let lastReply = store.getMessages(id).findLast(row => row.role === 'assistant')?.text;
   let capture;
   let turn;
@@ -122,18 +124,16 @@ export async function chat() {
 
   async function command(line) {
     const [, name, value = ''] = line.match(/^\/(\S+)(?:\s+(.*))?$/) || [];
+    if (customize(name, value)) return true;
     switch (name) {
       case 'help': print(commands); break;
       case 'history':
         for (const row of store.getMessages(id).slice(-14)) print(`${row.role === 'user' ? 'You' : 'Echo'} › ${row.text}`);
         break;
-      case 'identity':
-      case 'profile': {
-        const key = name === 'identity' ? 'workspacePersona' : 'workspaceProfile';
-        if (value) store.set(key, value.slice(0, 4000));
-        print(store.get(key) || (name === 'identity' ? defaultPersona : 'No profile set.'));
+      case 'profile':
+        if (value) store.set('workspaceProfile', value.slice(0, 4000));
+        print(store.get('workspaceProfile') || 'No profile set.');
         break;
-      }
       case 'vision':
         if (value) store.saveCard({ id: `vision-${id}`, title: 'Product vision', cwd, text: value });
         print(store.card(`vision-${id}`)?.text || 'No product vision set.');
@@ -143,7 +143,7 @@ export async function chat() {
         const text = body.join(' | ');
         if (!title || !text) throw Error('Usage: /reference <title> | <keywords> | <text>');
         const prior = store.cards(cwd).find(card => card.cwd === cwd && card.title === title
-          && card.id !== `vision-${id}`);
+          && card.id !== `vision-${id}` && !store.isLoreEntry(card.id));
         store.saveCard({ id: prior?.id, title, keywords, text, cwd });
         print('Reference saved.');
         break;
@@ -214,15 +214,14 @@ export async function chat() {
         } else if (line) {
           if (line.length > 16000) throw Error('Messages may contain up to 16,000 characters.');
           const session = store.getSession(id);
-          const context = contextFor(store, session, line, capture);
+          const request = serializeContext(contextFor(store, session, line, capture));
           turn = new AbortController();
           print('Echo is thinking…');
-          const response = await ask(context, cwd, turn.signal);
+          const response = await ask(request, cwd, turn.signal);
           turn = undefined;
           capture = undefined;
-          store.db.exec('BEGIN IMMEDIATE');
           let pending = 0;
-          try {
+          store.transaction(() => {
             const summaryUnchanged = store.getSession(id).summary === session.summary;
             store.message(id, 'user', line);
             const source = store.message(id, 'assistant', response.reply);
@@ -235,11 +234,8 @@ export async function chat() {
               const memoryId = store.addMemory(proposal.text, { scope: proposal.scope, cwd, state: 'pending', source });
               if (store.memory(memoryId)?.source === source) pending++;
             }
-            store.db.exec('COMMIT');
-          } catch (error) {
-            store.db.exec('ROLLBACK');
-            throw error;
-          }
+            store.set(`lastReferences:${id}`, JSON.stringify(JSON.parse(request).references));
+          });
           lastReply = response.reply;
           print(`\nEcho › ${lastReply}\n`);
           if (pending) print(`${pending} memory proposal(s) ready to review with /memory.`);

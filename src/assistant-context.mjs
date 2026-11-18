@@ -12,9 +12,9 @@ export function contextFor(store, session, message, capture) {
     summary: session.summary.slice(0, 3000),
     memories: relevantMemories(store.memories(session.cwd), message, 16)
       .map(({ scope, text }) => ({ scope, text: text.slice(0, 800) })),
-    references: activeCards(store.cards(session.cwd), message)
-      .filter(card => card.id !== `vision-${session.id}`).slice(0, 4)
-      .map(({ title, text }) => ({ title, text: text.slice(0, 1500) })),
+    references: activeCards(store.cards(session.cwd).filter(card => card.id !== `vision-${session.id}`), message)
+      .slice(0, 4)
+      .map(({ id, title, text }) => ({ ...(id ? { id } : {}), title, text: text.slice(0, 1500).toWellFormed() })),
     history: history.map(({ role, text }) => ({ role, text: text.slice(0, 1800) })),
     terminalCapture: capture,
     message,
