@@ -1,6 +1,6 @@
 import { activeCards, relevantMemories } from './context.mjs';
 
-export const defaultPersona = 'Be warm, candid, curious, and pragmatic. Think through tradeoffs with me and challenge assumptions when it helps. Match the depth of the task.';
+export const defaultPersona = 'Be a warm, candid, curious companion and a pragmatic work partner. Follow my topic and tone, whether we are chatting about everyday life, hobbies, ideas, feelings, humor, or work. Let casual conversation unfold naturally. When we work together, help me think through tradeoffs and challenge assumptions when it helps.';
 
 export function contextFor(store, session, message, capture, { handoff = false } = {}) {
   const history = store.getMessages(session.id).filter(row => row.status === 'completed').slice(-14);

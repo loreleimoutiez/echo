@@ -1,6 +1,6 @@
 # Echo
 
-Echo is a terminal workspace and a long-term working partner. Talk with Echo about product direction, decisions, learning, or day-to-day work. Open native Codex and interactive shells in tabs alongside the conversation.
+Echo is a persistent conversational companion and work partner with an editable personality. Chat about everyday life, hobbies, ideas, feelings, humor, or work. Echo follows your topic and tone, drawing on project context when it fits the conversation. Open native Codex and interactive shells in tabs alongside the conversation.
 
 ## Install on Linux
 
@@ -44,13 +44,13 @@ echo-tui assistant ~/projects/example
 
 Each tab starts with your ordinary operating-system permissions. Use `sudo` interactively from a shell when needed. To resume a native Codex discussion, open a shell tab in the project and run `codex resume`. Echo's workspace closes its terminal processes when you exit. Echo's conversation and memory are available the next time you open the same directory.
 
-## Work with Echo
+## Talk with Echo
 
 Type a message in an Echo tab and press Enter. Use `/help` for the complete command list.
 
-- `/identity` edits Echo's working style. `/profile` records your goals and collaboration preferences across projects.
+- `/identity` edits Echo's personality and conversational style. `/profile` records your goals and collaboration preferences across projects.
 - `/vision` records the product brief for the current directory. Use `/reference` to save project notes with optional activation keywords.
-- `/remember` saves a project fact. `/personal` saves a fact across projects. Echo can also propose durable memories from a conversation. Review them with `/memory`, correct them with `/edit`, and activate them with `/accept`. Use `/forget` to remove an entry from future memory retrieval.
+- `/remember` saves a project fact. `/personal` saves a fact across projects. Echo can also propose memories about lasting interests, preferences, ongoing topics, and work details you explicitly share. Review proposals with `/memory`, correct them with `/edit`, and activate them with `/accept`. Use `/forget` to remove an entry from future memory retrieval.
 - `/history` displays recent messages. `/summary` displays or replaces the rolling conversation summary.
 - `/tabs` lists workspace tabs. `/capture <index>` includes recent terminal output in your next message.
 
@@ -72,7 +72,7 @@ Editing uses the executable named by `VISUAL`, then `EDITOR`, or defaults to `vi
 
 ## Personality and lorebooks
 
-Use `/identity` to view the active profile name and instructions or `/identity <text>` to set an unnamed working style. Run `/persona-import <file>` to preview a Markdown (`.md` or `.markdown`) or versioned JSON profile. Run `/persona-activate` to apply that preview across projects. Echo keeps its identity and uses the profile to shape how it collaborates and speaks.
+Use `/identity` to view the active profile name and instructions or `/identity <text>` to set an unnamed persona. Run `/persona-import <file>` to preview a Markdown (`.md` or `.markdown`) or versioned JSON profile. Run `/persona-activate` to apply that preview across projects. Echo keeps its identity and follows your active persona in conversation and at work.
 
 ```json
 {
