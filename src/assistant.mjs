@@ -161,8 +161,7 @@ async function ask(request, cwd, signal, compatible, key) {
   }
 }
 
-function tmux(args) {
-  const socket = process.env.ECHO_TMUX_SOCKET;
+function tmux(args, socket = process.env.ECHO_TMUX_SOCKET) {
   if (!socket) throw Error('Open Echo in its workspace to use tabs.');
   const result = spawnSync('tmux', ['-L', socket, ...args], { encoding: 'utf8' });
   if (result.status !== 0) throw Error(result.stderr?.trim() || 'tmux could not access the tab.');
@@ -235,7 +234,9 @@ export async function chat() {
   }
   function syncTheme() {
     if (!process.env.ECHO_TMUX_SOCKET || !process.env.TMUX_PANE) return;
-    try { tmux(tmuxThemeCommands(palette)); } catch { /* The tab may be closing. */ }
+    for (const socket of [process.env.ECHO_TMUX_SOCKET, process.env.ECHO_DOCK_SOCKET].filter(Boolean)) {
+      try { tmux(tmuxThemeCommands(palette), socket); } catch { /* The workspace may be closing. */ }
+    }
   }
   if (interactive) syncTheme();
   const ui = interactive ? createWorkspaceChatUI({
@@ -243,11 +244,14 @@ export async function chat() {
     launch: (mode, directory) => tmux(['new-window', '-t', 'echo:', ...workspaceTabArgs(mode, directory, cwd)]),
     reset,
     theme: () => palette,
+    workspaceBackground: Boolean(process.env.ECHO_TMUX_SOCKET && process.env.TMUX_PANE),
     overview: () => {
       const info = systemInfo(cwd);
       return { info, profile: store.get('workspacePersonaName') || (store.get('workspacePersona') ? 'Custom' : 'Default'),
         summary: systemSummary(info), details: systemDetails(info) };
     },
+    memories: visibleMemories,
+    contextUsed: lastContext,
     settings: (name, value, output) => {
       syncConversations();
       return runSettings(name, value, output);
@@ -305,6 +309,20 @@ export async function chat() {
     return [...store.memories(cwd), ...store.memories(cwd, { pending: true })];
   }
 
+  function lastContext() {
+    const savedMemories = store.get(`lastMemories:${id}`);
+    const savedReferences = store.get(`lastReferences:${id}`);
+    const current = new Map(visibleMemories().map(row => [row.id, row]));
+    return {
+      tracked: Boolean(savedMemories),
+      memories: JSON.parse(savedMemories || '[]').map(({ id, scope }) => current.get(id) ?? { scope }),
+      references: JSON.parse(savedReferences || '[]').map(reference => ({
+        ...reference,
+        kind: reference.id && store.isLoreEntry(reference.id) ? 'Lorebook' : 'Reference',
+      })),
+    };
+  }
+
   function memory(identifier) {
     const matches = visibleMemories().filter(row => identifier && row.id.startsWith(identifier));
     if (matches.length !== 1) throw Error('Supply a unique memory ID from /memory.');
@@ -320,7 +338,7 @@ export async function chat() {
           if (!Object.hasOwn(themes, selected)) throw Error(`Choose a theme: ${Object.keys(themes).join(', ')}.`);
           store.set('workspaceTheme', selected);
         }
-        print(`Theme: ${store.get('workspaceTheme') || 'slate'}`);
+        print(`Theme: ${savedTheme(key => store.get(key)).name}`);
         break;
       }
       case 'theme-invert': {
@@ -354,7 +372,7 @@ export async function chat() {
       case 'accept': store.approve(memory(value).id); print('Memory accepted.'); break;
       case 'forget': store.forget(memory(value).id); print('Memory removed.'); break;
       case 'edit': {
-        const [, identifier, text] = value.match(/^(\S+)\s+(.+)$/) || [];
+        const [, identifier, text] = value.match(/^(\S+)\s+(.+)$/s) || [];
         if (!text) throw Error('Usage: /edit <id> <text>');
         store.editMemory(memory(identifier).id, text);
         print('Memory updated.');
@@ -420,7 +438,15 @@ export async function chat() {
         break;
       case 'capture':
         if (!/^\d+$/.test(value)) throw Error('Use /tabs to find a tab index.');
-        capture = tmux(['capture-pane', '-p', '-t', `echo:${value}`, '-S', '-80']).trim().slice(-6000);
+        let target = `echo:${value}`;
+        const dockSocket = process.env.ECHO_DOCK_SOCKET;
+        if (dockSocket) {
+          const panes = tmux(['list-panes', '-t', target, '-F', '#{pane_id} #{pane_start_command}']).trim();
+          const native = panes.split('\n').find(pane => !pane.includes(dockSocket));
+          if (!native) throw Error('Choose a tab with a terminal to capture.');
+          [target] = native.split(' ', 1);
+        }
+        capture = tmux(['capture-pane', '-p', '-t', target, '-S', '-80']).trim().slice(-6000);
         print('Terminal output attached to the next message.');
         break;
       case 'speak':
@@ -467,7 +493,9 @@ export async function chat() {
         const memoryId = store.addMemory(proposal.text, { scope: proposal.scope, cwd, state: 'pending', source });
         if (store.memory(memoryId)?.source === source) pending++;
       }
-      store.set(`lastReferences:${id}`, JSON.stringify(JSON.parse(request).references));
+      const sent = JSON.parse(request);
+      store.set(`lastReferences:${id}`, JSON.stringify(sent.references));
+      store.set(`lastMemories:${id}`, JSON.stringify(sent.memories.map(({ id, scope }) => ({ id, scope }))));
     });
     lastReply = response.reply;
     if (syncConversations()) throw Error('Echo conversations were reset.');

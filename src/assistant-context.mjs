@@ -2,18 +2,26 @@ import { activeCards, relevantMemories } from './context.mjs';
 
 export const defaultPersona = 'Be a warm, candid, curious companion and a pragmatic work partner. Follow my topic and tone, whether we are chatting about everyday life, hobbies, ideas, feelings, humor, or work. Let casual conversation unfold naturally. When we work together, help me think through tradeoffs and challenge assumptions when it helps.';
 
+function localClock() {
+  const now = new Date();
+  const format = new Intl.DateTimeFormat('en-GB', {
+    dateStyle: 'full', timeStyle: 'long', hourCycle: 'h23',
+  });
+  return { iso: now.toISOString(), timeZone: format.resolvedOptions().timeZone, local: format.format(now) };
+}
+
 export function contextFor(store, session, message, capture, { handoff = false } = {}) {
   const history = store.getMessages(session.id).filter(row => row.status === 'completed').slice(-14);
   const query = handoff ? [message, ...history.filter(row => row.role === 'user').map(row => row.text)].join('\n') : message;
   return {
-    ...(handoff ? { mode: 'handoff' } : {}),
+    ...(handoff ? { mode: 'handoff' } : { clock: localClock() }),
     persona: (store.get('workspacePersona') || defaultPersona).slice(0, 4000),
     userProfile: store.get('workspaceProfile').slice(0, 4000),
     project: session.cwd,
     productBrief: (store.card(`vision-${session.id}`)?.text || '').slice(0, 8000),
     summary: session.summary.slice(0, 3000),
     memories: relevantMemories(store.memories(session.cwd), query, 16)
-      .map(({ scope, text }) => ({ scope, text: text.slice(0, 800) })),
+      .map(({ id, scope, text }) => ({ ...(id ? { id } : {}), scope, text: text.slice(0, 800).toWellFormed() })),
     references: activeCards(store.cards(session.cwd).filter(card => card.id !== `vision-${session.id}`), query)
       .slice(0, 4)
       .map(({ id, title, text }) => ({ ...(id ? { id } : {}), title, text: text.slice(0, 1500).toWellFormed() })),

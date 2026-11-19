@@ -39,7 +39,11 @@ test('JSON persona previews and activates atomically without changing saved cont
   store.activateLorebook({
     title: 'Handbook', scope: 'project', entries: [{ title: 'Reference', text: 'Keep it', keywords: [] }],
   }, cwd);
-  const before = contextFor(store, session, 'Approved project decision');
+  const savedContext = () => {
+    const { clock, ...context } = contextFor(store, session, 'Approved project decision');
+    return context;
+  };
+  const before = savedContext();
   assert.equal(before.memories.length, 1);
   file('profile.json', JSON.stringify(profile));
   command('persona-import', 'profile.json');
@@ -56,7 +60,7 @@ test('JSON persona previews and activates atomically without changing saved cont
   assert.throws(() => command('persona-activate', ''), /write failure/);
   assert.equal(store.get('workspacePersonaName'), '');
   assert.equal(store.get('voiceId'), oldVoice);
-  assert.deepEqual(contextFor(store, session, 'Approved project decision'), before);
+  assert.deepEqual(savedContext(), before);
 
   store.set = set;
   file('profile.json', '{}');
@@ -66,7 +70,7 @@ test('JSON persona previews and activates atomically without changing saved cont
   assert.match(output.at(-1), /Echo · Active profile: Design partner/);
   assert.equal(store.getSession('chat').title, 'Echo');
   assert.equal(store.memory(memory).state, 'active');
-  assert.deepEqual(contextFor(store, session, 'Approved project decision'), { ...before, persona: profile.instructions });
+  assert.deepEqual(savedContext(), { ...before, persona: profile.instructions });
 
   const { voiceId, ...withoutVoice } = profile;
   file('profile.json', JSON.stringify(withoutVoice));

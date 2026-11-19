@@ -1,9 +1,9 @@
 import blessed from 'blessed';
 import { systemDashboard } from './system-info.mjs';
-import { ansiColor, buttonColors, themeGroups, themes } from './theme.mjs';
+import { buttonColors, defaultTheme, indexedColor, themeGroups, themeLabel, themes } from './theme.mjs';
 import { resetInstruction, resetWarning } from './workspace-controls.mjs';
 
-const { canvas: slate, panel, text, accent: mint, secondary: blue, muted } = themes.slate;
+const { canvas: defaultCanvas, panel, text, accent: mint, secondary: blue, muted } = themes[defaultTheme];
 const clean = value => String(value).toWellFormed()
   .replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 const width = blessed.unicode.strWidth;
@@ -17,14 +17,12 @@ const settingsMenus = {
     ['Theme', 'Theme'],
   ],
   Theme: [
-    ...Object.keys(themeGroups).map(name => [name, name]),
     ['Invert colors', 'theme-invert'],
     ['Custom accent', 'theme-accent', 'Hex color, for example #89c5ee'],
     ['Restore preset accent', 'theme-accent', undefined, 'default'],
+    ...Object.entries(themeGroups).flatMap(([group, names]) =>
+      names.map(name => [themeLabel(name) + ' · ' + group, 'theme', undefined, name])),
   ],
-  ...Object.fromEntries(Object.entries(themeGroups).map(([group, names]) => [group,
-    names.map(name => [name[0].toUpperCase() + name.slice(1), 'theme', undefined, name]),
-  ])),
   Personality: [
     ['View persona', 'identity'],
     ['Set persona', 'identity', 'Working style instructions'],
@@ -35,12 +33,10 @@ const settingsMenus = {
     ['Set voice ID', 'voice-id', 'ElevenLabs voice ID'],
   ],
   Memory: [
-    ['Review memories', 'memory'],
+    ['Review memories', 'Review memories'],
+    ['Context used', 'Context used'],
     ['Add project memory', 'remember', 'Memory text for this project'],
     ['Add personal memory', 'personal', 'Memory text for all projects'],
-    ['Edit memory', 'edit', 'Memory ID followed by the new text'],
-    ['Approve proposal', 'accept', 'Pending memory ID'],
-    ['Remove memory', 'forget', 'Memory ID to remove'],
   ],
   Lorebooks: [
     ['Review lorebooks', 'lorebooks'],
@@ -54,15 +50,15 @@ const settingsMenus = {
   ],
 };
 
-export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shutdown, voice, launch, reset, settings, overview, theme }) {
+export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shutdown, voice, launch, reset, settings, overview, theme, workspaceBackground, memories, contextUsed }) {
   const screen = blessed.screen({ fullUnicode: true, resizeTimeout: 0 });
   const [resizeScreen] = screen.program.listeners('resize');
   const box = options => blessed.box({
-    parent: screen, left: 0, right: 0, tags: false, style: { bg: slate, fg: text }, ...options,
+    parent: screen, left: 0, right: 0, tags: false, style: { bg: defaultCanvas, fg: text }, ...options,
   });
   const scrollable = {
     scrollable: true, alwaysScroll: true,
-    scrollbar: { ch: '│', style: { fg: muted, bg: slate } },
+    scrollbar: { ch: '│', style: { fg: muted, bg: defaultCanvas } },
   };
   const canvas = box({ top: 0, bottom: 0 });
   const header = box({
@@ -71,19 +67,19 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   });
   const workspace = box({
     top: 0, left: '100%-11', width: 11, right: undefined, height: 1,
-    content: ' Workspace ', style: { fg: slate, bg: mint, bold: true },
+    content: ' Workspace ', style: { fg: defaultCanvas, bg: mint, bold: true },
   });
   const settingsButton = box({
     top: 0, left: '100%-20', width: 9, right: undefined, height: 1, wrap: false,
-    content: ' Settings', style: { fg: slate, bg: blue, bold: true },
+    content: ' Settings', style: { fg: defaultCanvas, bg: blue, bold: true },
   });
   const overviewBar = box({
-    top: 1, height: 1, wrap: false, style: { fg: muted, bg: slate },
+    top: 1, height: 1, wrap: false, style: { fg: muted, bg: defaultCanvas },
   });
   const transcript = box({ top: 2, bottom: 4, left: 2, right: 1, ...scrollable });
   const composer = box({ bottom: 2, height: 1, wrap: false, style: { fg: text, bg: panel } });
-  const status = box({ bottom: 1, height: 1, wrap: false, style: { fg: mint, bg: slate } });
-  const shortcuts = box({ bottom: 0, height: 1, wrap: false, style: { fg: muted, bg: slate } });
+  const status = box({ bottom: 1, height: 1, wrap: false, style: { fg: mint, bg: defaultCanvas } });
+  const shortcuts = box({ bottom: 0, height: 1, wrap: false, style: { fg: muted, bg: defaultCanvas } });
   const help = box({
     hidden: true, top: 'center', left: 'center', width: '85%', height: '85%',
     border: 'line', label: ' Echo help ', ...scrollable,
@@ -96,7 +92,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     style: { fg: text, bg: panel },
   });
   const controlField = box({ hidden: true, bottom: 1, height: 1, wrap: false,
-    style: { fg: slate, bg: blue },
+    style: { fg: defaultCanvas, bg: blue },
   });
   const cancel = box({ hidden: true, bottom: 0, height: 1, wrap: false,
     content: ' Escape / Cancel', style: { fg: text, bg: panel },
@@ -110,8 +106,15 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   let settingsMenu = 'Settings';
   let selection = 0;
   let settingsPrompt;
+  let reviewedMemory;
+  let memoryRows = [];
+  let memoryMenu;
+  let lastContext;
   let settingsResult = false;
   let settingsScroll = 0;
+  let settingsFeedback = '';
+  let settingsHover;
+  let workspaceHover;
   let field = '';
   let directory = '';
 
@@ -131,7 +134,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   let following = true;
   let pendingDraw;
   let currentOverview = overview?.();
-  let palette = theme?.() ?? themes.slate;
+  let palette = theme?.() ?? themes[defaultTheme];
   let hovered;
   let pressed;
   let clickTimer;
@@ -140,29 +143,84 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     const active = pressed === name || dialog === name;
     const hover = hovered === name && !active;
     const { fg, bg } = buttonColors(color, palette.canvas);
-    button.style.fg = active ? bg : fg;
-    button.style.bg = active ? fg : bg;
+    button.style.fg = indexedColor(active ? bg : fg);
+    button.style.bg = indexedColor(active ? fg : bg);
     button.style.underline = hover;
   }
 
   function applyTheme() {
-    for (const widget of [canvas, transcript, status, shortcuts, overviewBar]) widget.style.bg = palette.canvas;
-    for (const widget of [header, composer, help, control, cancel]) widget.style.bg = palette.panel;
-    for (const widget of [canvas, transcript, composer, help, control, cancel]) widget.style.fg = palette.text;
-    header.style.fg = status.style.fg = palette.accent;
-    shortcuts.style.fg = overviewBar.style.fg = palette.muted;
-    help.style.border.fg = palette.secondary;
+    for (const widget of [canvas, transcript, status, shortcuts, overviewBar]) widget.style.bg = workspaceBackground ? 'default' : indexedColor(palette.canvas);
+    for (const widget of [header, composer, help, control, cancel]) widget.style.bg = indexedColor(palette.panel);
+    for (const widget of [canvas, transcript, composer, help, control, cancel]) widget.style.fg = indexedColor(palette.text);
+    header.style.fg = status.style.fg = indexedColor(palette.accent);
+    shortcuts.style.fg = overviewBar.style.fg = indexedColor(palette.muted);
+    help.style.border.fg = indexedColor(palette.secondary);
     for (const widget of [transcript, help, control]) {
-      widget.style.scrollbar.fg = palette.muted;
+      widget.style.scrollbar.fg = indexedColor(palette.muted);
       widget.style.scrollbar.bg = widget.style.bg;
     }
-    const controlColors = buttonColors(palette.secondary, palette.canvas);
+    const { fg, bg } = buttonColors(palette.secondary, palette.canvas);
+    const controlColors = { fg: indexedColor(fg), bg: indexedColor(bg) };
     Object.assign(controlField.style, controlColors);
     buttonStyle(workspace, palette.accent, 'workspace');
     buttonStyle(settingsButton, palette.secondary, 'settings');
     if (hovered === 'system' || pressed === 'system') {
       Object.assign(overviewBar.style, controlColors);
     }
+  }
+
+  function settingsItems() {
+    if (settingsMenu === 'Review memories') {
+      return memoryRows.length ? memoryRows.map(row => [
+        (row.state === 'pending' ? 'Pending' : 'Saved') + ' · ' + row.scope + ' · ' + clean(row.text).replace(/\s+/g, ' '),
+        'review-memory', undefined, row,
+      ]) : [['No saved or proposed memories.']];
+    }
+    if (settingsMenu === 'Context used') {
+      const items = lastContext.memories.map(row => row.id
+        ? ['Memory · ' + row.scope + ' · ' + clean(row.text).replace(/\s+/g, ' '), 'review-memory', undefined, row]
+        : ['Removed memory · ' + row.scope]);
+      items.push(...lastContext.references.map(row => [
+        row.kind + ' · ' + clean(row.title).replace(/\s+/g, ' '), 'read-reference', undefined, row,
+      ]));
+      if (!lastContext.tracked) items.unshift(['No memory context recorded yet.']);
+      return items.length ? items : [['The last reply included no memories or references.']];
+    }
+    if (settingsMenu === 'Memory details') {
+      return [
+        ...(reviewedMemory.state === 'pending' ? [['Approve proposal', 'accept']] : []),
+        ['Edit memory', 'edit', 'Edit the memory · Ctrl-U clears the field'],
+        ['Remove memory', 'forget'],
+        ['Read full memory', 'read-memory'],
+      ];
+    }
+    return settingsMenus[settingsMenu];
+  }
+
+  function settingLabel([label, action]) {
+    return action === 'theme-invert' ? label + (palette.inverted ? ': on' : ': off') : label;
+  }
+
+  function menuButton(label, selected, hovered) {
+    const decoration = hovered ? '\x1b[1;4;7m' : selected ? '\x1b[1;7m' : '\x1b[1m';
+    return (selected ? '› ' : '  ') + decoration + '[ ' + label + ' ]' + '\x1b[0m';
+  }
+
+  function settingButton(item, index, columns) {
+    const [, action, , value] = item;
+    const active = action === 'theme' && value === palette.name ? '  ✓ Active' : '';
+    const label = settingLabel(item);
+    let preview = label;
+    if (width(label) > columns - 6) {
+      preview = '';
+      for (const { segment } of segmenter.segment(label)) {
+        if (width(preview + segment) > columns - 7) break;
+        preview += segment;
+      }
+      preview += '…';
+    }
+    if (!action) return '  ' + preview;
+    return menuButton(preview, index === selection, index === settingsHover) + active;
   }
 
   function draw() {
@@ -217,11 +275,21 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     const inSettings = dialog === 'settings';
     const editing = dialog === 'reset' || dialog === 'directory' || (inSettings && settingsPrompt);
     const menu = inSettings && !settingsPrompt && !settingsResult;
-    const footer = inSettings || editing || dialog === 'system';
+    const workspaceMenu = dialog === 'workspace';
+    const footer = inSettings || editing || dialog === 'system' || workspaceMenu;
     control.hidden = !dialog;
     control.top = header.hidden ? 0 : 1;
     control.bottom = footer ? Math.min(editing ? 2 : 1, rows - 1) : 0;
-    control.wrap = !menu;
+    control.wrap = !menu && !workspaceMenu;
+    if (workspaceMenu) {
+      const capacity = Math.max(1, rows - control.top - control.bottom);
+      const offset = Math.max(0, selection - capacity + 1, Math.min(selection, control.getScroll()));
+      const buttons = actions.map(([label], index) =>
+        menuButton(label, index === selection, index === workspaceHover) + '  ' + (index + 1));
+      const location = directory ? clean(directory).replace(/[\n\t]/g, ' ') : 'Current directory';
+      control.setContent(buttons.join('\n') + '\n\n' + location);
+      control.setScroll(offset);
+    }
     if (dialog === 'system' && currentOverview?.info) {
       const offset = control.getScroll();
       control.setContent('System\n\n' + systemDashboard(currentOverview.info, columns));
@@ -229,29 +297,31 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     }
     if (menu) {
       const capacity = Math.max(1, rows - control.top - control.bottom);
-      const items = settingsMenus[settingsMenu];
+      const items = settingsItems();
       settingsScroll = Math.max(0, selection - capacity + 1,
         Math.min(selection, settingsScroll, items.length - capacity));
-      control.setContent(items.slice(settingsScroll, settingsScroll + capacity).map(([label], index) =>
-        index + settingsScroll === selection
-          ? '\x1b[7m› ' + label + '\x1b[27m' : '  ' + label).join('\n'));
+      control.setContent(items.slice(settingsScroll, settingsScroll + capacity).map((item, index) =>
+        settingButton(item, index + settingsScroll, columns)).join('\n'));
       control.setScroll(0);
     }
     controlField.hidden = !editing || rows < 2;
     controlField.bottom = rows >= 3 ? 1 : 0;
-    controlField.setContent(Array.from(field).slice(-Math.max(1, columns - 1)).join('') + '▏');
+    controlField.setContent(Array.from(field.replace(/\s/g, ' ')).slice(-Math.max(1, columns - 1)).join('') + '▏');
     cancel.hidden = !footer || rows < (editing ? 3 : 2);
     cancel.setContent(inSettings
-      ? (editing ? 'Esc Back · Enter Apply' : menu ? 'Esc Back · ↑/↓ · Enter' : 'Esc Back · ↑/↓ Scroll')
-      : dialog === 'system' ? ' Escape / Close' : ' Escape / Cancel');
+      ? (editing ? 'Esc Back · Enter Apply' : menu ? '[ Back ]  ' + (settingsMenu === 'Theme'
+        ? (settingsFeedback || themeLabel(palette.name) + (palette.inverted ? ' · Inverted' : ' · Active'))
+        : (settingsFeedback || '↑/↓ · Enter')) : 'Esc Back · ↑/↓ Scroll')
+      : workspaceMenu ? '[ Back ]  ↑/↓ · Enter · 1–8'
+        : dialog === 'system' ? ' Escape / Close' : ' Escape / Cancel');
     if (following && !transcript.hidden) transcript.setScrollPerc(100);
     screen.render();
   }
 
   function renderEntries() {
     transcript.setContent(entries.map(entry => {
-      const role = entry.role === 'user' ? `\x1b[1;38;2;${ansiColor(palette.secondary)}mYou\x1b[0m`
-        : entry.role === 'assistant' ? `\x1b[1;38;2;${ansiColor(palette.accent)}mEcho\x1b[0m` : '';
+      const role = entry.role === 'user' ? `\x1b[1;38;5;${indexedColor(palette.secondary)}mYou\x1b[0m`
+        : entry.role === 'assistant' ? `\x1b[1;38;5;${indexedColor(palette.accent)}mEcho\x1b[0m` : '';
       return (role ? role + '\n' : '') + clean(entry.text);
     }).join('\n\n'));
     draw();
@@ -268,14 +338,14 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     help.hide();
     if (kind === 'system') currentOverview = overview?.();
     dialog = kind;
+    workspaceHover = undefined;
+    if (kind === 'workspace') selection = 0;
     field = kind === 'directory' ? directory : '';
     control.wrap = true;
     control.setContent(kind === 'reset' ? resetWarning + '\n\n' + resetInstruction
       : kind === 'directory' ? `Directory for new tabs\nEnter applies · Empty uses current directory`
         : kind === 'system' ? clean('System\n\n' + (currentOverview?.details ?? 'Unavailable'))
-        : actions.map(([label], index) => `${index + 1}  ${label}`).join('\n')
-          + '\n\n' + (directory ? clean(directory).replace(/[\n\t]/g, ' ') : 'Current directory')
-          + '\nEscape closes · ↑/↓ scroll');
+        : '');
     control.setScroll(0);
     draw();
   }
@@ -299,10 +369,16 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     help.hide();
     dialog = 'settings';
     settingsMenu = menu;
+    if (menu === 'Context used') lastContext = contextUsed();
+    if (menu === 'Review memories') {
+      memoryRows = memories().sort((a, b) => Number(b.state === 'pending') - Number(a.state === 'pending'));
+    }
     selection = index;
     settingsPrompt = undefined;
     settingsResult = false;
     settingsScroll = 0;
+    settingsFeedback = '';
+    settingsHover = undefined;
     field = '';
     control.setScroll(0);
     draw();
@@ -310,15 +386,26 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
 
   function runSettings(name, value) {
     const lines = [];
+    let succeeded = false;
     try {
       settings(name, value, line => lines.push(line));
-      palette = theme?.() ?? themes.slate;
+      palette = theme?.() ?? themes[defaultTheme];
       currentOverview = overview?.();
+      succeeded = true;
     } catch (error) {
       lines.push(error.message);
     }
     if (dialog !== 'settings') return;
     settingsPrompt = undefined;
+    if (succeeded && settingsMenu === 'Memory details') {
+      openSettings(memoryMenu);
+      settingsFeedback = lines.join(' ');
+      return draw();
+    }
+    if (succeeded && settingsMenu === 'Theme') {
+      settingsFeedback = 'Applied: ' + themeLabel(palette.name) + (palette.inverted ? ' · Inverted' : '');
+      return renderEntries();
+    }
     settingsResult = true;
     control.wrap = true;
     control.setContent(clean(lines.join('\n\n')));
@@ -327,14 +414,28 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   }
 
   function chooseSetting(index) {
-    const action = settingsMenus[settingsMenu][index];
+    const action = settingsItems()[index];
     if (!action) return;
     selection = index;
     const [, name, guidance, value] = action;
+    if (!name) return;
+    if (name === 'Review memories' || name === 'Context used') return openSettings(name);
+    if (name === 'review-memory') {
+      memoryMenu = settingsMenu;
+      reviewedMemory = value;
+      return openSettings('Memory details');
+    }
+    if (name === 'read-memory' || name === 'read-reference') {
+      settingsResult = true;
+      control.setContent(clean(name === 'read-memory' ? reviewedMemory.text : value.title + '\n\n' + value.text));
+      control.setScroll(0);
+      return draw();
+    }
+    if (settingsMenu === 'Memory details' && !guidance) return runSettings(name, reviewedMemory.id);
     if (Object.hasOwn(settingsMenus, name)) return openSettings(name);
     if (!guidance) return runSettings(name, value ?? '');
     settingsPrompt = name;
-    field = '';
+    field = settingsMenu === 'Memory details' ? clean(reviewedMemory.text) : '';
     control.wrap = true;
     control.setContent(guidance);
     control.setScroll(0);
@@ -355,7 +456,8 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   function settingsKey(ch, key) {
     if (key.name === 'escape' || key.full === 'C-c') {
       if (settingsPrompt || settingsResult) return openSettings(settingsMenu, selection);
-      if (Object.hasOwn(themeGroups, settingsMenu)) return openSettings('Theme');
+      if (settingsMenu === 'Memory details') return openSettings(memoryMenu);
+      if (settingsMenu === 'Review memories' || settingsMenu === 'Context used') return openSettings('Memory');
       if (settingsMenu !== 'Settings') return openSettings();
       dialog = undefined;
     } else if (settingsPrompt || settingsResult) {
@@ -363,10 +465,11 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       const scroll = { up: -1, down: 1, pageup: -page, pagedown: page }[key.name];
       if (scroll) control.scroll(scroll);
       else if (settingsPrompt && key.full === 'enter' && field.trim()) {
-        return runSettings(settingsPrompt, field.trim());
+        return runSettings(settingsPrompt, settingsMenu === 'Memory details'
+          ? reviewedMemory.id + ' ' + field.trim() : field.trim());
       } else if (settingsPrompt) editField(ch, key, 32064);
     } else {
-      const count = settingsMenus[settingsMenu].length;
+      const count = settingsItems().length;
       if (key.full === 'enter') return chooseSetting(selection);
       if (key.name === 'up' || key.full === 'S-tab') selection = (selection + count - 1) % count;
       if (key.name === 'down' || key.full === 'tab') selection = (selection + 1) % count;
@@ -378,10 +481,13 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     if (dialog === 'settings') return settingsKey(ch, key);
     if (key.name === 'escape' || key.full === 'C-c') {
       dialog = undefined;
-    } else if (key.name === 'up' || key.name === 'down') {
-      control.scroll(key.name === 'up' ? -1 : 1);
     } else if (dialog === 'workspace') {
       if (/^[1-9]$/.test(ch)) return chooseAction(Number(ch) - 1);
+      if (key.full === 'enter') return chooseAction(selection);
+      if (key.name === 'up' || key.full === 'S-tab') selection = (selection + actions.length - 1) % actions.length;
+      if (key.name === 'down' || key.full === 'tab') selection = (selection + 1) % actions.length;
+    } else if (key.name === 'up' || key.name === 'down') {
+      control.scroll(key.name === 'up' ? -1 : 1);
     } else if (dialog === 'system') {
       if (key.full === 'enter') dialog = undefined;
     } else if (key.full === 'enter') {
@@ -410,6 +516,21 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     if (!settingsButton.hidden && x >= screen.width - (workspace.hidden ? 9 : 20)) return 'settings';
   }
 
+  function settingAt(x, y) {
+    if (dialog !== 'settings' || settingsPrompt || settingsResult || y < control.top
+      || y >= screen.height - control.bottom) return undefined;
+    const index = y - control.top + settingsScroll;
+    const item = settingsItems()[index];
+    if (item?.[1] && x < width(settingLabel(item)) + 6) return index;
+  }
+
+  function actionAt(x, y) {
+    if (dialog !== 'workspace' || y < control.top || y >= screen.height - control.bottom) return undefined;
+    const index = y - control.top + control.getScroll();
+    const action = actions[index];
+    if (action && x < width(action[0]) + 6) return index;
+  }
+
   screen.on('mouse', event => {
     if (closed || suspended) return;
     const { x, y } = event;
@@ -417,15 +538,11 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     if (event.action === 'mousemove') {
       const previous = hovered;
       hovered = target;
-      if (dialog === 'settings' && !settingsPrompt && !settingsResult
-        && y >= control.top && y < screen.height - control.bottom) {
-        const choice = y - control.top + settingsScroll;
-        if (settingsMenus[settingsMenu][choice] && choice !== selection) {
-          selection = choice;
-          return draw();
-        }
-      }
-      if (previous !== hovered) draw();
+      const previousSetting = settingsHover;
+      settingsHover = settingAt(x, y);
+      const previousAction = workspaceHover;
+      workspaceHover = actionAt(x, y);
+      if (previous !== hovered || previousSetting !== settingsHover || previousAction !== workspaceHover) draw();
       return;
     }
     if (dialog && (event.action === 'wheelup' || event.action === 'wheeldown')) {
@@ -433,6 +550,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       if (dialog === 'settings' && !settingsPrompt && !settingsResult) {
         return settingsKey('', { name: delta < 0 ? 'up' : 'down' });
       }
+      if (dialog === 'workspace') return controlKey('', { name: delta < 0 ? 'up' : 'down' });
       control.scroll(delta);
       return draw();
     }
@@ -444,16 +562,13 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       if (target === 'settings') return openSettings();
       return openControl(target);
     }
-    if (!cancel.hidden && y === screen.height - 1 && x < (dialog === 'settings' ? 8 : 16)) {
+    if (!cancel.hidden && y === screen.height - 1 && x < (dialog === 'settings' || dialog === 'workspace' ? 8 : 16)) {
       return controlKey('', { name: 'escape' });
     }
-    if (dialog === 'settings' && !settingsPrompt && !settingsResult
-      && y >= control.top && y < screen.height - control.bottom) {
-      return chooseSetting(y - control.top + settingsScroll);
-    }
-    if (dialog === 'workspace' && y >= control.top) {
-      return chooseAction(y - control.top + control.getScroll());
-    }
+    const setting = settingAt(x, y);
+    if (setting !== undefined) return chooseSetting(setting);
+    const action = actionAt(x, y);
+    if (action !== undefined) return chooseAction(action);
   });
 
   function openHelp() {
@@ -599,7 +714,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     },
     close,
     refreshTheme() {
-      palette = theme?.() ?? themes.slate;
+      palette = theme?.() ?? themes[defaultTheme];
       renderEntries();
     },
     refreshOverview() {

@@ -19,6 +19,8 @@ test('AWF context drops oldest history first when Unicode exceeds the byte budge
   };
   const message = '🙂'.repeat(3000);
   const context = contextFor(store, session, message, 'Current terminal output');
+  assert.ok(Number.isFinite(Date.parse(context.clock.iso)));
+  assert.equal(context.clock.timeZone, new Intl.DateTimeFormat().resolvedOptions().timeZone);
   const original = JSON.stringify(context);
   assert.ok(original.length < 110_000);
   assert.ok(Buffer.byteLength(original) > 110_000);

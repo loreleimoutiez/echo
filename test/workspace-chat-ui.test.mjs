@@ -125,8 +125,14 @@ try:
         key(b'\x1b[<0;74;1M\x1b[<0;74;1m')
         expect(b'Personality')
         key(b'\t\t\t\r')
-        expect(b'Dark themes')
-        expect(b'Light themes')
+        expect(b'Invert colors: off')
+        expect(b'Raspberry')
+        key(b'\x1b[<0;5;5M\x1b[<0;5;5m')
+        resize(26, 89)
+        expect(b'Applied: Raspberry')
+        key(b'\x1b[<0;5;2M\x1b[<0;5;2m')
+        resize(25, 89)
+        expect(b'Invert colors: on')
         key(b'\x1b')
         key(b'\x1b')
         clear()
@@ -134,7 +140,25 @@ try:
         key(b'\x1b[17~')  # F6
         expect(b'Personality')
         key(b'\t\r\r')  # Memory, Review memories
-        expect(b'No saved or')
+        resize(25, 90)
+        expect(b'Pending')
+        key(b'\r')
+        resize(26, 89)
+        expect(b'Approve proposal')
+        key(b'\r')
+        resize(26, 90)
+        expect(b'Memory accepted.')
+        key(b'\r')
+        resize(27, 89)
+        expect(b'Remove memory')
+        key(b'\t\t\r')
+        resize(25, 90)
+        expect(b'Memory removed.')
+        key(b'\x1b')
+        key(b'\t\r')
+        resize(26, 89)
+        expect(b'A suggestion')
+        expect(b'Storage constraints')
         for _ in range(3):
             key(b'\x1b')
         resize(25, 90)
@@ -241,11 +265,19 @@ test('Echo tab restores the terminal on SIGTERM during an offline turn', t => {
 test('Settings opens by mouse and keyboard, reviews data in a narrow terminal, and keeps the draft', t => {
   const project = fixture(t);
   writeFileSync(path.join(project.cwd, 'new persona.md'), 'Be practical.');
+  const seed = new Store(project.data);
+  seed.addMemory('Another suggestion', { scope: 'project', cwd: project.cwd, state: 'pending' });
+  const suggestion = seed.addMemory('A suggestion', { scope: 'project', cwd: project.cwd, state: 'pending' });
+  seed.set(`lastMemories:${project.id}`, JSON.stringify([{ id: suggestion, scope: 'project' }]));
+  seed.set(`lastReferences:${project.id}`, JSON.stringify([{ title: 'Storage constraints', text: 'Keep data local.' }]));
+  seed.close();
   run(project, 'settings');
   const store = new Store(project.data);
   try {
     assert.equal(store.getMessages(project.id).at(-1).text, 'Offline reply — Keep this draft');
     assert.equal(store.get('workspacePersona'), 'Be practical.');
+    assert.equal(store.memories(project.cwd).length, 1);
+    assert.equal(store.memories(project.cwd, { pending: true }).length, 0);
   } finally {
     store.close();
   }

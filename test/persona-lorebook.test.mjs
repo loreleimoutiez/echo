@@ -67,7 +67,7 @@ test('lorebooks preview, match, move between scopes, edit, and remove without ch
   const session = store.session('chat', 'Echo', cwd);
   store.saveCard({ id: 'legacy', title: 'Legacy note', text: 'Keep this', cwd });
   store.saveCard({ id: 'vision-chat', title: 'Product vision', text: 'Brief', cwd });
-  store.addMemory('Approved fact', { cwd });
+  const approved = store.addMemory('Approved fact', { cwd });
   store.addMemory('Pending fact', { cwd, state: 'pending' });
   store.message(session.id, 'user', 'History');
   const command = f.commands();
@@ -100,7 +100,7 @@ test('lorebooks preview, match, move between scopes, edit, and remove without ch
   assert.deepEqual(references('ship'), ['Legacy note']);
   const context = contextFor(store, session, 'ship');
   assert.equal(context.productBrief, 'Brief');
-  assert.deepEqual(context.memories, [{ scope: 'project', text: 'Approved fact' }]);
+  assert.deepEqual(context.memories, [{ id: approved, scope: 'project', text: 'Approved fact' }]);
   assert.deepEqual(context.history, [{ role: 'user', text: 'History' }]);
 });
 
@@ -185,6 +185,8 @@ console.log('Workflow ID: a');
   for (const name of ['awf', 'codex']) chmodSync(path.join(bin, name), 0o700);
   const id = `workspace-${createHash('sha256').update(f.cwd).digest('hex')}`;
   f.store.session(id, 'Echo', f.cwd);
+  const memory = f.store.addMemory('A project constraint', { scope: 'project', cwd: f.cwd });
+  f.store.approve(memory);
   f.store.set('workspacePersona', '界'.repeat(4000));
   f.store.set('workspaceProfile', '界'.repeat(4000));
   f.store.saveCard({ id: `vision-${id}`, title: 'Brief', cwd: f.cwd, text: '界'.repeat(8000) });
@@ -221,6 +223,9 @@ console.log('Workflow ID: a');
   const sent = JSON.parse(readFileSync(path.join(f.cwd, 'sent.json'), 'utf8'));
   assert.ok(sent.references.length > 0 && sent.references.length < 4);
   assert.deepEqual(JSON.parse(f.store.get(`lastReferences:${id}`)), sent.references);
+  assert.ok(sent.memories.some(row => row.id === memory));
+  assert.deepEqual(JSON.parse(f.store.get(`lastMemories:${id}`)),
+    sent.memories.map(({ id, scope }) => ({ id, scope })));
   assert.equal(f.store.getMessages(id).length, 2);
   assert.match(run('/references-used\n/quit\n').stdout, /First/);
 });

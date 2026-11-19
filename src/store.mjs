@@ -63,7 +63,7 @@ export class Store {
       this.db.exec(`DELETE FROM messages;
         DELETE FROM message_search;
         DELETE FROM sessions;
-        DELETE FROM settings WHERE key GLOB 'lastReferences:*';`);
+        DELETE FROM settings WHERE key GLOB 'lastReferences:*' OR key GLOB 'lastMemories:*';`);
       this.set('conversationGeneration', randomUUID());
     });
   }

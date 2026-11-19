@@ -35,13 +35,14 @@ function fixture(t) {
 test('theme and custom accent are persisted across Echo launches', t => {
   const { cwd, store, env } = fixture(t);
   const run = input => spawnSync(launcher, ['_chat'], { cwd, env, input, encoding: 'utf8' });
-  const set = run('/theme ember\n/theme-accent #89c5ee\n/theme unknown\n/quit\n');
+  const set = run('/theme brick\n/theme-accent #89c5ee\n/theme-invert\n/theme unknown\n/quit\n');
   assert.equal(set.status, 0, set.stderr);
   assert.match(set.stdout, /Choose a theme/);
   const reopened = run('/theme\n/theme-accent\n/quit\n');
-  assert.match(reopened.stdout, /Theme: ember/);
+  assert.match(reopened.stdout, /Theme: brick/);
   assert.match(reopened.stdout, /Accent: #89c5ee/);
-  assert.equal(store.get('workspaceTheme'), 'ember');
+  assert.equal(store.get('workspaceTheme'), 'brick');
+  assert.equal(store.get('workspaceThemeInverted'), 'true');
 });
 
 test('the command warns, rejects an inexact confirmation, and resets only Echo conversation data', t => {
@@ -51,6 +52,7 @@ test('the command warns, rejects an inexact confirmation, and resets only Echo c
     store.summary(id, 'Old summary');
     store.message(id, 'assistant', 'oldsearchterm');
     store.set(`lastReferences:${id}`, 'old reference');
+    store.set(`lastMemories:${id}`, 'old memory');
   }
   store.db.exec("INSERT INTO message_search VALUES ('orphan', 'stale index')");
   store.set('workspacePersona', 'Synthetic persona');
@@ -82,6 +84,7 @@ test('the command warns, rejects an inexact confirmation, and resets only Echo c
   assert.deepEqual(store.db.prepare('SELECT * FROM message_search').all(), []);
   assert.equal(store.get('lastReferences:old-one'), '');
   assert.equal(store.get('lastReferences:old-two'), '');
+  assert.equal(store.get('lastMemories:old-one'), '');
   assert.equal(store.get('workspacePersona'), 'Synthetic persona');
   assert.equal(store.get('workspaceProfile'), 'Synthetic profile');
   assert.equal(store.get('autoVoice'), 'true');
@@ -188,8 +191,8 @@ try:
     expect(b'F5 Workspace')
     click(45, 1)
     expect(b'Reset conversations')
-    keys(b'4')
-    expect(b'Enter applies')
+    keys(b'\x1b[B\x1b[B\x1b[B\r')
+    expect(b'current directory')
     keys(b'selected directory\r')
     expect(b'selected directory')
     keys(b'3')  # Native Codex
@@ -280,4 +283,73 @@ finally:
 `, socket], { env: { ...process.env, TERM: 'xterm-256color', TMUX: '' }, encoding: 'utf8', timeout: 10000 });
   if (click.error?.code === 'ENOENT') return;
   assert.equal(click.status, 0, click.stderr || click.error);
+});
+
+test('native tabs mirror the same Echo draft and inherit its theme', t => {
+  const { cwd, env, stub } = fixture(t);
+  if (spawnSync('tmux', ['-V']).error?.code === 'ENOENT') return t.skip('tmux is unavailable.');
+  stub('codex', "process.stdout.write('Native Codex ready\\n'); process.stdin.resume();");
+  const result = spawnSync('python3', ['-c', String.raw`
+import fcntl, os, pathlib, pty, select, struct, subprocess, sys, termios, time
+
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 26, 120, 0, 0))
+child = subprocess.Popen([sys.argv[1]], stdin=slave, stdout=slave, stderr=slave)
+socket_dir = pathlib.Path(os.environ['TMUX_TMPDIR'])
+
+def wait_for(check, description):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if select.select([master], [], [], .08)[0]:
+            os.read(master, 65536)
+        found = check()
+        if found:
+            return found
+    raise AssertionError(description)
+
+def tmux(socket, *args):
+    return subprocess.run(['tmux', '-S', str(socket), *args], capture_output=True, text=True)
+
+def command(*args):
+    return tmux(workspace, *args).stdout.strip()
+
+def capture(*args):
+    return command('capture-pane', '-p', *args)
+
+try:
+    dock = wait_for(lambda: next(socket_dir.glob('tmux-*/*-dock'), None), 'Echo socket missing')
+    workspace = dock.with_name(dock.name.removesuffix('-dock'))
+    wait_for(lambda: 'Settings' in capture(), 'Echo view did not open')
+    os.write(master, b'\x02t')
+    panes = wait_for(lambda: command('list-panes', '-F', '#{pane_id} #{pane_start_command}')
+                     if command('list-windows').count('2 panes') else None, 'Shell has no Echo panel')
+    side = next(row.split()[0] for row in panes.splitlines() if dock.name in row)
+    command('select-pane', '-t', side)
+    os.write(master, b'/theme raspberry\r')
+    wait_for(lambda: 'bg=#faface' in command('show-options', '-gwv', 'window-active-style'),
+             'Shell and Echo backgrounds did not update')
+    assert 'bg=#faface' in tmux(dock, 'show-options', '-gwv', 'window-style').stdout
+    os.write(master, b'shared Echo draft')
+    wait_for(lambda: 'shared Echo draft' in capture('-t', side), 'Draft missing from Shell panel')
+    os.write(master, b'\x02C')
+    wait_for(lambda: 'Codex*' in command('list-windows'), 'Codex tab did not open')
+    wait_for(lambda: 'shared Echo draft' in capture('-t', 'echo:2.1'), 'Draft missing from Codex panel')
+    assert 'Native Codex ready' in capture('-t', 'echo:2.0')
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 22, 90, 0, 0))
+    wait_for(lambda: 'shared Echo draft' in capture('-t', 'echo:2.1'), 'Draft lost after resize')
+    os.write(master, b'\x02d')
+    assert child.wait(timeout=5) == 0
+    assert tmux(dock, 'has-session').returncode != 0
+finally:
+    if child.poll() is None:
+        child.terminate()
+        child.wait(timeout=5)
+    os.close(slave)
+    os.close(master)
+`, launcher], {
+    cwd, encoding: 'utf8', timeout: 30000,
+    env: { ...env, ECHO_TMUX_SOCKET: '', TMUX_TMPDIR: cwd, ECHO_CHAT_PROVIDER: 'openai-compatible' },
+  });
+  if (result.error?.code === 'ENOENT') return t.skip('python3 is unavailable.');
+  assert.equal(result.status, 0, result.stderr || result.error);
 });

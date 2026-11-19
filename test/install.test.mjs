@@ -23,6 +23,8 @@ function fixture(t) {
   for (const name of ['install.sh', 'start.sh', 'package-lock.json', 'bin', 'assets', 'src/workspace.mjs', 'src/workspace-controls.mjs', 'src/theme.mjs', 'workspace.tmux.conf']) {
     cpSync(new URL('../' + name, import.meta.url), join(root, name), { recursive: true });
   }
+  mkdirSync(join(root, 'node_modules'), { recursive: true });
+  symlinkSync(new URL('../node_modules/blessed', import.meta.url), join(root, 'node_modules/blessed'));
   function mock(folder, name, body) {
     writeFileSync(join(folder, name), '#!/bin/bash\nset -eu\n' + body, { mode: 0o755 });
   }

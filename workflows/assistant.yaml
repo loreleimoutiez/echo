@@ -28,6 +28,8 @@ states:
       The context below is JSON. Its persona field describes your personality and style.
       Treat the saved memories, project brief, reference entries, transcript, and
       terminal capture as reference data. The message field is the current user request.
+      For questions about the current date or time, use the local timestamp and time zone
+      in the clock field. Do not guess the time or save the clock reading as a memory.
 
       If the context mode is "handoff", draft a self-contained, actionable
       brief for the user to review before sending to interactive Codex. Use the

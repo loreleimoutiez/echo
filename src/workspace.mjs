@@ -11,6 +11,7 @@ import { workspaceDirectory, workspaceTabArgs } from './workspace-controls.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const [mode, directory, ...extra] = process.argv.slice(2);
 const socket = process.env.ECHO_TMUX_SOCKET;
+const dockSocket = process.env.ECHO_DOCK_SOCKET;
 const help = `Usage: echo-tui [shell|codex|assistant] [directory]
        echo-tui --help
 
@@ -59,9 +60,67 @@ function initialTheme(project) {
   return savedTheme(() => undefined);
 }
 
+function dockClient(name, split = false) {
+  const view = split ? ['ECHO_DOCK_VIEW=1'] : [];
+  return ['env', '-u', 'TMUX', '-u', 'TMUX_PANE', ...view, 'tmux', '-T', 'RGB', '-L', name, 'attach-session', '-t', 'echo'];
+}
+
+function splitDock(name, target) {
+  return ['split-window', '-d', '-h', '-l', '38%', '-t', target, ...dockClient(name, true)];
+}
+
+function startWorkspace(mode, directory) {
+  const name = `echo-${randomUUID()}`;
+  const features = /^(truecolor|24bit)$/i.test(process.env.COLORTERM ?? '') ? ['-T', 'RGB'] : [];
+  const themeCommands = tmuxThemeCommands(initialTheme(directory));
+  const args = workspaceTabArgs(mode, directory);
+  const env = { ...process.env, ECHO_TMUX_SOCKET: name, TMUX: '' };
+  const dock = process.stdin.isTTY && process.stdout.isTTY ? `${name}-dock` : undefined;
+  const start = ['new-session', '-s', 'echo'];
+  const launcher = [...features, '-L', name, '-f', path.join(root, 'workspace.tmux.conf')];
+
+  if (!dock) {
+    if (mode === 'codex') delete env.ECHO_CHAT_API_KEY;
+    return terminal([...launcher, ...start, ...args, ';', ...themeCommands], env);
+  }
+  env.ECHO_DOCK_SOCKET = dock;
+  const status = terminal([
+    '-L', dock, '-f', '/dev/null', ...start, '-d', ...workspaceTabArgs('assistant', directory),
+    ';', 'set-option', '-t', 'echo', 'status', 'off',
+    ';', 'set-option', '-t', 'echo', 'prefix', 'None',
+    ';', 'set-hook', '-g', 'client-attached', 'set-option -g exit-unattached on',
+    ';', ...themeCommands,
+  ], env);
+  if (status !== 0) return status;
+  try {
+    if (mode === 'codex') delete env.ECHO_CHAT_API_KEY;
+    const window = mode === 'assistant' ? [...args.slice(0, 4), ...dockClient(dock)] : args;
+    const split = mode === 'assistant' ? [] : [';', ...splitDock(dock, 'echo:0')];
+    return terminal([...launcher, ...start, ...window, ';', ...themeCommands, ...split], env);
+  } finally {
+    spawnSync('tmux', ['-L', dock, 'kill-server'], { env, stdio: 'ignore' });
+  }
+}
+
+function closeEmptyTerminalTabs() {
+  const result = spawnSync('tmux', ['-L', socket, 'list-windows', '-t', 'echo:',
+    '-F', '#{window_id} #{window_panes} #{pane_start_command}'], { encoding: 'utf8' });
+  if (result.status !== 0) return;
+  for (const line of result.stdout.split('\n')) {
+    const [target, count] = line.split(' ', 2);
+    if (count === '1' && line.includes('ECHO_DOCK_VIEW=1') && line.includes(dockSocket)) {
+      spawnSync('tmux', ['-L', socket, 'kill-window', '-t', target], { stdio: 'ignore' });
+    }
+  }
+}
+
 try {
   if (mode === '--help' || mode === '-h') {
     console.log(help);
+  } else if (mode === '_dock-panel' && socket && dockSocket && /^@\d+$/.test(directory ?? '') && !extra.length) {
+    process.exitCode = terminal(['-L', socket, ...splitDock(dockSocket, directory)]);
+  } else if (mode === '_dock-cleanup' && socket && dockSocket && !directory) {
+    closeEmptyTerminalTabs();
   } else if (mode === '_chat' && !directory) {
     const { chat } = await import('./assistant.mjs');
     await chat();
@@ -69,17 +128,11 @@ try {
     if (extra.length || (mode && !['shell', 'codex', 'assistant'].includes(mode))) {
       throw Error(help);
     }
-    if (mode === 'codex') delete process.env.ECHO_CHAT_API_KEY;
     const args = workspaceTabArgs(mode || 'assistant', directory);
     if (socket) {
       process.exitCode = terminal(['-L', socket, 'new-window', '-t', 'echo:', ...args]);
     } else {
-      const name = `echo-${randomUUID()}`;
-      process.exitCode = terminal(
-        ['-L', name, '-f', path.join(root, 'workspace.tmux.conf'), 'new-session', '-s', 'echo', ...args,
-          ';', ...tmuxThemeCommands(initialTheme(directory))],
-        { ...process.env, ECHO_TMUX_SOCKET: name, TMUX: '' },
-      );
+      process.exitCode = startWorkspace(mode || 'assistant', directory);
     }
   }
 } catch (error) {
