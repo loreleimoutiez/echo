@@ -25,7 +25,7 @@ function fixture(t) {
   const env = {
     PATH: `${bin}:${process.env.PATH}`, HOME: cwd, ECHO_DATA_DIR: data,
     ECHO_CHAT_PROVIDER: 'openai-compatible', ECHO_CHAT_MODEL: model,
-    ECHO_CHAT_API_KEY: key, OPENAI_API_KEY: 'unrelated-openai-key',
+    ECHO_CHAT_API_KEY: key, ELEVENLABS_API_KEY: '', ECHO_OPENROUTER_MANAGEMENT_KEY: '', OPENAI_API_KEY: 'unrelated-openai-key',
   };
   const fake = (name, source) => writeFileSync(path.join(bin, name),
     `#!${process.execPath}\n${source}`, { mode: 0o700 });
@@ -69,7 +69,7 @@ test('compatible settings apply only to ordinary chat and reject unsafe configur
   assert.match(output, /Codex quota unavailable/);
   assert.doesNotMatch(output, new RegExp(key));
   assert.equal(readFileSync(path.join(f.cwd, 'calls'), 'utf8'), 'handoff\n');
-  const defaultOutput = await f.run('hello\n/quit\n', { ECHO_CHAT_PROVIDER: undefined });
+  const defaultOutput = await f.run('hello\n/quit\n', { ECHO_CHAT_PROVIDER: 'codex' });
   assert.match(defaultOutput, /Offline Codex reply/);
   assert.equal(readFileSync(path.join(f.cwd, 'calls'), 'utf8'), 'handoff\nconversation\n');
 });
@@ -77,7 +77,7 @@ test('compatible settings apply only to ordinary chat and reject unsafe configur
 test('installed AWF uses the child-only key, shared context and persistence with Chat Completions',
   { skip: !awf && 'AWF is unavailable' }, async t => {
     const f = fixture(t);
-    f.fake('codex', `require('node:fs').writeFileSync(${JSON.stringify(path.join(f.cwd, 'unexpected-codex'))}, 'called'); process.exit(1)`);
+    f.fake('codex', `if (process.argv.includes('app-server')) process.exit(1); require('node:fs').writeFileSync(${JSON.stringify(path.join(f.cwd, 'unexpected-codex'))}, 'called'); process.exit(1)`);
     f.fake('tmux', "if (process.argv.includes('display-message')) console.log('@1');");
     f.fake('awf', `
       const assert = require('node:assert/strict');
@@ -112,6 +112,10 @@ test('installed AWF uses the child-only key, shared context and persistence with
       if (requests.length === 2) {
         res.writeHead(401);
         res.end(JSON.stringify({ error: { message: `Rejected ${key}` } }));
+      } else if (requests.length === 3) {
+        res.end(JSON.stringify({ choices: [{ message: {
+          role: 'assistant', content: 'A plain reply from Gemini.',
+        }, finish_reason: 'stop' }] }));
       } else {
         res.end(JSON.stringify({
           choices: [{ message: { role: 'assistant', content: JSON.stringify({
@@ -160,7 +164,9 @@ test('installed AWF uses the child-only key, shared context and persistence with
       ECHO_CHAT_API_KEY: '',
       ECHO_CHAT_BASE_URL: `http://127.0.0.1:${server.address().port}/api/v1`,
     });
-    assert.match(keyless, /Offline compatible reply/);
+    assert.match(keyless, /A plain reply from Gemini/);
+    assert.equal(store.getSession(f.id).summary, 'Saved summary');
+    assert.equal(store.getMessages(f.id).at(-1).text, 'A plain reply from Gemini.');
     assert.equal(requests[2]?.auth, undefined);
     assert.equal(requests.length, 3);
     assert.throws(() => readFileSync(path.join(f.cwd, 'unexpected-storage')), { code: 'ENOENT' });

@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import blessed from 'blessed';
-import { buttonColors, contrastRatio, indexedColor, resolveTheme, themeGroups, themes, tmuxThemeCommands } from '../src/theme.mjs';
+import { highlightCodeBlocks } from '../src/code-highlight.mjs';
+import { buttonColors, contrastRatio, indexedColor, resolveTheme, themes, tmuxThemeCommands } from '../src/theme.mjs';
 
 const terminalColor = color => blessed.colors.colors[indexedColor(color)];
 
 test('preset theme pairs and their inverses keep every foreground readable', () => {
   assert.equal(contrastRatio('#000000', '#ffffff'), 21);
-  assert.equal(themeGroups.Dark.length, 5);
-  assert.equal(themeGroups.Light.length, 5);
-  assert.deepEqual(new Set(Object.values(themeGroups).flat()), new Set(Object.keys(themes)));
-  const invertedBackgrounds = ['#c40c6f', '#776f1c', '#1a1207', '#29362a', '#6e64e9',
-    '#daee4b', '#faffc4', '#feff99', '#97ffea', '#f5ea32'];
-  assert.deepEqual(Object.values(themeGroups).flat().map(name => resolveTheme(name, '', true).canvas), invertedBackgrounds);
+  assert.equal(Object.keys(themes).length, 25);
+  assert.equal(themes.honey.canvas, '#713f12');
+  assert.equal(resolveTheme('honey', '', true).canvas, '#fef9c3');
+  assert.equal(resolveTheme('honey', '', true).text, '#713f12');
+  assert.notDeepEqual(themes.honey.syntax, themes['electric-blue'].syntax);
   for (const [name, base] of Object.entries(themes)) {
     const flipped = resolveTheme(name, '', true);
     assert.notEqual(flipped.canvas, base.canvas);
@@ -27,6 +27,11 @@ test('preset theme pairs and their inverses keep every foreground readable', () 
               `${name}: ${foreground} on ${background}`);
           }
         }
+        const syntaxColors = Object.values(theme.syntax);
+        assert.ok(new Set(syntaxColors.map(indexedColor)).size >= 3, name);
+        for (const foreground of [theme.codeText, ...syntaxColors]) {
+          assert.ok(contrastRatio(terminalColor(foreground), terminalColor(theme.codeCanvas)) >= 4.5, name);
+        }
         for (const color of [theme.accent, theme.secondary]) {
           const { fg, bg } = buttonColors(color, theme.canvas);
           assert.ok(contrastRatio(terminalColor(fg), terminalColor(bg)) >= 10, `${name}: ${fg} on ${bg}`);
@@ -34,4 +39,15 @@ test('preset theme pairs and their inverses keep every foreground readable', () 
       }
     }
   }
+});
+
+
+test('Theme colors highlight supported fenced code without changing the code text', () => {
+  const source = ['```js', '// Note', 'const count = 42;', 'console.log("rose");', '```'].join('\n');
+  const rendered = highlightCodeBlocks(source, themes.garnet);
+  const colors = [...rendered.matchAll(/\x1b\[38;5;(\d+)m/g)].map(match => match[1]);
+  assert.ok(new Set(colors).size >= 4);
+  assert.equal(rendered.replace(/\x1b\[[\d;]+m/g, ''), source);
+  const unknown = source.replace('```js', '```made-up-language');
+  assert.equal(highlightCodeBlocks(unknown, themes.garnet), unknown);
 });

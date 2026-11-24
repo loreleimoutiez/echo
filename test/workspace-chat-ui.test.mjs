@@ -27,6 +27,11 @@ function fixture(t) {
 const fs = require('node:fs');
 const args = process.argv;
 const request = JSON.parse(args[args.indexOf('--input') + 1].slice('context='.length));
+if ((request.message === 'Retry once' && !fs.existsSync('retry-started')) || request.message === 'Edit this') {
+  fs.writeFileSync('retry-started', '');
+  console.error('context deadline exceeded');
+  process.exit(1);
+}
 if (request.message === 'Cancel this turn') {
   fs.writeFileSync('cancel-started', '');
   setInterval(() => {}, 1000);
@@ -121,16 +126,16 @@ try:
         expect(b'Personality activated.')
         clear()
         key(b'\x1b[<0;86;1M\x1b[<0;86;1m')
-        expect(b'Reset conversations')
+        expect(b'Favorites')
         clear()
         key(b'\x1b[<0;74;1M\x1b[<0;74;1m')
         expect(b'Personality')
         key(b'\t\t\t\r')
         expect(b'Invert colors: off')
-        expect(b'Raspberry')
-        key(b'\x1b[<0;5;5M\x1b[<0;5;5m')
+        expect(b'Lagoon')
+        key(b'\x1b[<0;5;6M\x1b[<0;5;6m')
         resize(26, 89)
-        expect(b'Applied: Raspberry')
+        expect(b'Applied: Lagoon')
         key(b'\x1b[<0;5;2M\x1b[<0;5;2m')
         resize(25, 89)
         expect(b'Invert colors: on')
@@ -170,6 +175,26 @@ try:
         assert p.returncode == 0, repr(output[-2800:])
         assert termios.tcgetattr(slave) == original
         sys.exit(0)
+    if sys.argv[2] == 'retry':
+        key(b'Retry once\r')
+        expect(b'did not finish in time')
+        expect(b'[ Retry ]')
+        key(b'\x1b[<0;5;25M')
+        expect(b'Offline reply')
+        key(b'Edit this\r')
+        resize(25, 89)
+        expect(b'[ Edit message ]')
+        key(b'\x1b[<0;16;25M')
+        key(b' now\r')
+        with sqlite3.connect(os.path.join(os.environ['ECHO_DATA_DIR'], 'echo.sqlite')) as db:
+            end = time.monotonic() + 5
+            query = "SELECT text FROM messages WHERE role = 'user' AND (text LIKE 'Retry%' OR text LIKE 'Edit%') ORDER BY rowid"
+            while len(db.execute(query).fetchall()) < 2 and time.monotonic() < end:
+                collect()
+            assert db.execute(query).fetchall() == [('Retry once',), ('Edit this now',)]
+        key(b'/quit\r')
+        assert p.wait(timeout=5) == 0
+        sys.exit(0)
     if sys.argv[2] == 'paste':
         os.write(master, b'\x1b[20')
         time.sleep(.005)
@@ -196,6 +221,8 @@ try:
         key(b'\x03')
         expect(b'Turn cancelled.')
         key('A caf'.encode())
+        key(b'\x1b[<64;8;8M')  # Mouse wheel up in the transcript
+        expect(b'Viewing earlier messages')
         key(b'\x1b[5~')  # Page Up
         resize(25, 89)  # Force full rows after blessed's incremental scroll output.
         expect(b'Viewing earlier messages')
@@ -318,4 +345,9 @@ test('bracketed paste preserves multiline drafts until Enter', t => {
   } finally {
     store.close();
   }
+});
+
+
+test('Echo retries or edits a failed turn without duplicate history', t => {
+  run(fixture(t), 'retry');
 });

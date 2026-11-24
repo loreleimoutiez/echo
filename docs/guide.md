@@ -6,11 +6,13 @@ Echo is a terminal user interface (TUI) for an AWF-powered work partner and conv
 
 - [Install and update](#install-and-update)
 - [Use the workspace](#use-the-workspace)
+- [Discord activity](#discord-activity)
 - [Keep and review memories](#keep-and-review-memories)
 - [Customize the theme](#customize-the-theme)
 - [Personality and lorebooks](#personality-and-lorebooks)
 - [Choose a conversation model](#choose-a-conversation-model)
 - [Voice playback](#voice-playback)
+- [Use Codex by voice](#use-codex-by-voice)
 - [Usage quotas](#usage-quotas)
 - [Hand off a brief to Codex](#hand-off-a-brief-to-codex)
 - [Share context from a Codex tab](#share-context-from-a-codex-tab)
@@ -38,15 +40,46 @@ For direct use from the source checkout, `./start.sh` and `npm start` also launc
 
 Click a tab name in the top tmux bar to switch tabs. In Echo, click **Workspace**
 in the upper right, press **F5**, or type `/workspace`. Click an action or press
-its displayed number. Choose **Shell**, **Codex**, or **Echo** to open a new
+its displayed number. Choose **Shell** or **Echo** to open a new
 tab. Enter or paste a folder path when prompted, or leave the field empty and
 press Enter to use the current Echo folder. Press Escape to return to the menu.
+Click **☆ Save/remove folder** or press **Ctrl-S** to add or remove the folder in the field.
+Click a saved favorite, or select it with the arrow keys, then press Enter
+to open it. You can also use **Workspace → Favorites → Add folder favorite**
+to enter a path without opening a tab. Favorites are shared across Echo projects
+and saved locally.
 
 The Workspace list includes open tabs. In a wide terminal, the right panel
 shows the selected tab’s folder and actions. In a narrow panel, select a tab
 to open its details. Click **Switch**, or press Enter from the details, to
 open the tab. Use **Close tab** to close it after confirmation. **Watch**
 opens the selected Codex tab in Watch.
+
+Use **Workspace → Favorites → Saved folders** to open a Shell or Echo tab in
+a saved path. **Saved sessions** is for tabs you want to reopen manually after
+closing them. To save one, right-click its title and choose **☆ Save session**.
+Echo fills in a Codex session UUID when it can identify the conversation.
+Sessions without an ID open the Codex resume picker.
+
+Choose **Saved workspaces → Save current workspace** to name a group of tabs.
+Open the whole group or choose one tab from it. Echo switches to matching open
+tabs when possible. The last workspace still restores automatically on launch.
+
+Use `/reload` to restart the Echo interface without closing its Shell or
+Codex tabs. Echo reloads saved conversations and settings. Unsaved interface
+state is lost. Finish or stop audio activity before reloading. From a Shell
+tab inside the workspace, `echo-tui reload` reloads the shared Echo panel even
+if the running Echo version predates `/reload`.
+
+Choose **Workspace → Leave Echo** or close the terminal window to leave Echo
+running in tmux. Open
+Echo again to return to the same tabs and running processes. Tabs you closed
+stay closed. After a machine restart, opening Echo restores the last saved workspace,
+including tab titles and folders. Shell tabs start fresh processes. Echo opens
+a Codex conversation by its exact session ID when available. On Linux it can
+identify active conversations from the native Codex process. If a session has
+yet to be saved by Codex or Echo cannot identify it, the tab opens the Codex
+resume picker. Echo periodically saves tab metadata to its data directory.
 
 Press Ctrl-b, release it, then press the listed key.
 
@@ -59,11 +92,12 @@ Press Ctrl-b, release it, then press the listed key.
 | n / p | Go to the next or previous tab |
 | comma | Rename the current tab |
 | & | Close the current tab |
-| Shift-q | Close the workspace and all its tabs |
+| Shift-q / d | Leave Echo and keep tabs running |
+| Shift-x | Stop Echo and all its tabs after confirmation |
 
-You can also right-click a tab in the top bar and choose **Rename**. In the **Workspace** menu, click a button, use the arrow keys and Enter, or press the number beside an action.
+Right-click a tab in the top bar to rename it or swap it with its immediate neighbor. Swapping keeps the active tab selected. In the **Workspace** menu, click a button, use the arrow keys and Enter, or press the number beside an action.
 
-Shell and Codex tabs show the main Echo conversation on the right. Click
+Shell and Codex tabs show the main Echo conversation on the right. The panel uses 50 columns when space allows, and narrows in small terminals. Click
 the Echo panel to type there, or click the terminal to return to it. You
 can also switch pane focus with **Ctrl-b**, then **o**. The panel shares
 the same draft and active call across terminal tabs. Its project stays
@@ -78,15 +112,18 @@ echo-tui codex ~/projects/example
 echo-tui assistant ~/projects/example
 ```
 
-Each tab starts with your ordinary operating-system permissions. Use `sudo` interactively from a shell when needed. To resume a native Codex discussion, open a shell tab in the project and run `codex resume`. Echo's workspace closes its terminal processes when you exit. Echo's conversation and memory are available the next time you open the same directory.
+Each tab starts with your ordinary operating-system permissions. Use `sudo` interactively from a shell when needed. To resume a native Codex discussion, open a shell tab in the project and run `codex resume`. Leaving Echo keeps its terminal processes running. Echo's conversation and memory are available the next time you open the same directory.
 
 ### System information
 
-The Echo tab shows its active profile and a compact summary of disk space, available RAM, and CPU temperature. Click the summary, choose **System** in **Workspace**, or type `/system` for details. The System panel shows filled bars and numeric percentages for used RAM and disk space, next to the available capacity. Disk space refers to the filesystem that contains the current Echo project. CPU and GPU temperatures appear when Linux exposes a recognized sensor. Echo reads these values locally and leaves them out of model requests.
+The Echo tab shows its active profile and a compact summary of disk space, RAM usage, and available CPU and GPU temperatures. The summary refreshes every 15 seconds. Click the summary, choose **System** in **Workspace**, or type `/system` for details. The System panel shows filled bars and numeric percentages for used RAM and disk space, next to the available capacity. Disk space refers to the filesystem that contains the current Echo project. CPU and GPU temperatures appear when Linux exposes a recognized sensor, including a labeled Dell video sensor when a GPU driver sensor is unavailable. The System panel also lists the latest provider quotas, which can be clipped in the top status bar on narrow terminals. Ask in chat with questions such as “What is my CPU temperature?” or “How much
+disk space is left?” Echo reads the relevant values locally and includes them
+in the chat provider request for that turn. Missing sensor readings are
+reported as unavailable.
 
 ### Reset Echo conversations
 
-Choose **Reset conversations** in the **Workspace** menu or run
+Choose **Settings → Reset conversations** or run
 `/reset-conversations`. Read the warning, type exactly `RESET CONVERSATIONS`
 in the confirmation field, and press Enter. Press Escape or click **Cancel**
 to keep the conversations. Any other confirmation text cancels the reset.
@@ -99,7 +136,25 @@ lorebooks, and native Codex sessions. Open Echo tabs keep their directories and
 clear cached transcripts and reply playback. Replies still in progress when
 the reset runs cannot restore deleted conversations.
 
+### Discord activity
+
+To show Echo activity on your Discord profile, create an application named
+Echo in the [Discord Developer Portal](https://discord.com/developers/applications).
+Set its application ID as `ECHO_DISCORD_APPLICATION_ID` in `.env.local`,
+then run `/reload`. Choose **Settings → Discord activity → Working with Echo**
+or its **Lo-fi** variant. Activity starts disabled and requires the Discord
+desktop client and its activity sharing setting. Echo sends only the selected
+status text and clears it when you leave the workspace interface.
+
 ### Echo chat controls
+
+If a chat request fails, click **Retry** or type `/retry` to send it again.
+Choose **Edit message** to put the failed text back into the composer. Echo
+records a turn in the conversation once it receives a usable reply.
+
+Drag across text inside the Echo conversation to copy the selection when you
+release the mouse. The selection stays inside Echo's panel, even beside a Shell
+or Codex tab. The terminal copies it to the system clipboard if supported.
 
 Echo opens recent saved messages for the current directory and follows new replies
 when you are at the bottom of the transcript. Ask for the current date or time in the conversation. Echo uses the workspace machine’s local clock and time zone.
@@ -108,7 +163,8 @@ when you are at the bottom of the transcript. Ask for the current date or time i
 | --- | --- |
 | Enter | Send the composer text or run a slash command |
 | `/clear` | Clear the visible chat and keep the saved conversation and context |
-| ↑ / ↓, Page Up / Page Down | Scroll the transcript while keeping your draft |
+| Mouse wheel, ↑ / ↓, Page Up / Page Down | Scroll the transcript while keeping your draft |
+| `/copy` | Copy the latest Echo reply to the tmux buffer and to the system clipboard if supported by your terminal |
 | F1 or `/help` | Open the command list. Use the same scroll keys inside help |
 | F5 or `/workspace` | Open the workspace launcher |
 | F6 or `/settings` | Open Echo Settings |
@@ -145,20 +201,27 @@ Projects are keyed by the starting directory. Open Echo from the same project ro
 
 ## Customize the theme
 
-Open **Settings → Theme** to see five light and five dark presets in one list. Click a button or use the arrow keys and Enter. Echo marks the active preset and shows an **Applied** confirmation in the footer. You can keep trying presets from the same screen.
+Open **Settings → Theme** to see 25 color pairs in one list. Click a button or use the arrow keys and Enter. Echo marks the active preset and shows an **Applied** confirmation in the footer. You can keep trying presets from the same screen.
 
-**Invert colors** swaps the two main colors. Its button shows **on** or **off**, and Echo saves the orientation across restarts. Select **Custom accent** to enter a hex color, or **Restore preset accent** to return to the default accent. The command equivalents are `/theme <name>`, `/theme-invert`, and `/theme-accent <color|default>`. Saved names from the previous palette list fall back to Teal.
+**Invert colors** swaps the two main colors. Its button shows **on** or **off**, and Echo saves the orientation across restarts. Select **Custom accent** to enter a hex color, or **Restore preset accent** to return to the default accent. The command equivalents are `/theme <name>`, `/theme-invert`, and `/theme-accent <color|default>`. Saved names from the previous palette list fall back to Honey.
+
+Each pair has its own panel, tab, and syntax colors. Echo recomputes them for
+the inverted background and highlights fenced code when the language is known.
 
 The chat and native terminal panes share the theme's default background. Programs that draw their own backgrounds can override it. Color depth depends on the terminal, and Echo adjusts foregrounds where needed to keep text readable.
 
 ## Personality and lorebooks
 
-Click **Settings** at the top of the Echo tab, choose it from **Workspace**,
-or press **F6**. Choose
-**Personality**, **Memory**, or **Lorebooks** by clicking a row or moving the
+Click **Settings** at the top of the Echo tab or press **F6**. Choose
+**Personality**, **Memory**, **Lorebooks**, **Theme**, or **Voice** by clicking a row or moving the
 highlight with the arrow keys or Tab and pressing Enter. Use Up, Down, Page Up,
 or Page Down to scroll results. Escape takes you back one screen and returns you
 to your chat draft when you close the panel.
+
+You can ask “What do you remember about me?”, “What do you know about this
+project?” or “Why did you suggest that?” Echo can report saved memories and
+show the references available to its earlier reply. Open **Memory → Context
+used** to review them.
 
 Under **Memory → Review memories**, pending proposals appear first. Select a
 memory, then choose **Approve proposal**, **Edit memory**, or **Remove memory**.
@@ -225,7 +288,7 @@ Use `"project"` to limit a book to the current directory or `"personal"` to make
 
 ## Choose a conversation model
 
-Echo defaults to `ECHO_CHAT_PROVIDER=codex`. AWF runs Codex and lets Codex select its model. To use a Chat Completions backend for ordinary chat, set these variables in the shell environment or in `.env.local` at the root of the Echo checkout, then reopen the chat tab. Shell values take precedence over the file.
+Echo defaults to `ECHO_CHAT_PROVIDER=codex`. AWF runs Codex and lets Codex select its model. To use a Chat Completions backend for ordinary chat, set these variables in the shell environment or in `.env.local` at the root of the Echo checkout, then run `/reload` if Echo is already running. Shell values take precedence over the file.
 
 ```dotenv
 ECHO_CHAT_PROVIDER=openai-compatible
@@ -238,13 +301,17 @@ Use the API base URL up to the version path. AWF adds `/chat/completions`. Echo 
 
 The selected backend receives the same Echo prompt and context, including the persona, relevant memories and lorebook entries, recent history, and any attached terminal capture. Echo saves replies, summaries, and memory proposals and handles audio the same way with either provider. Compatible chat reports provider errors directly and uses the selected backend's quota. `/handoff` drafting and native Codex tabs use Codex. `/quota` reports Codex usage on demand.
 
-To return to the default, set `ECHO_CHAT_PROVIDER=codex` and reopen the Echo tab.
+To return to the default, set `ECHO_CHAT_PROVIDER=codex` and run `/reload`.
 
 ## Voice playback
 
 Set `ELEVENLABS_API_KEY` in the environment or in a local `.env.local` file. Optionally set `ELEVENLABS_VOICE_ID` to choose a different voice. Install `ffplay` for playback.
 
-Use **Settings → Personality** to view or set the saved voice ID.
+Use **Settings → Voice** to view or set the saved voice ID.
+**Settings → Voice → Playback volume**, or `/volume 50`, changes Echo's
+volume for future playback, including the startup greeting. Use a value from
+0 to 300. Values above 100 amplify the voice, with a limiter to prevent
+clipping. Echo saves the setting locally and leaves the system volume unchanged.
 
 Use `/voice-id` to view the saved voice ID or `/voice-id <id>` to update it. If set, `ELEVENLABS_VOICE_ID` takes precedence during playback. Use `/speak` to play the latest response or `/voice` to toggle automatic playback. ElevenLabs receives the reply text when playback is requested.
 
@@ -257,7 +324,7 @@ and a key is available, Echo generates it before playing it. Cached
 recordings work offline. Changing the voice prepares the matching recording.
 Playback requires `ffplay`.
 
-Use **Settings → Personality → Startup greeting** to toggle playback, or
+Use **Settings → Voice → Startup greeting** to toggle playback, or
 **Generate ElevenLabs greeting** to regenerate the recording. The commands
 are `/welcome-voice` and `/welcome-generate`. Generating a clip sends the
 greeting text to ElevenLabs. The recording is stored alongside Echo’s database.
@@ -301,7 +368,13 @@ Echo responds using its active personality and the context of the conversation.
 
 ## Usage quotas
 
-With default Codex chat, the Echo tab shows the remaining percentage for the Codex usage window closest to its limit, alongside its duration. Echo checks when the tab opens and every five minutes using the Codex app server's account rate-limit read. Use `/quota` to refresh and show all available windows, including from chat outside tmux. The indicator shows “Codex quota unavailable” if Echo cannot obtain valid window data.
+The Echo workspace shows the remaining percentage for the Codex usage window closest to its limit, alongside its duration. Echo checks when the tab opens and every five minutes using the Codex app server's account rate-limit read, including when Echo chat uses OpenRouter. Use `/quota` to refresh and show all available windows, including from chat outside tmux. The indicator shows “Codex quota unavailable” if Echo cannot obtain valid window data.
+
+With OpenRouter chat, the status bar and `/quota` show the percentage left
+for a chat key with a spending limit, or the key's total usage in dollars
+if it has no limit. To show the account-wide credit percentage instead,
+set `ECHO_OPENROUTER_MANAGEMENT_KEY` in `.env.local`. Echo uses that key
+only for the OpenRouter credits endpoint.
 
 With a configured ElevenLabs voice ID, the status bar also shows the
 percentage remaining in the subscription allowance reported for your API key.
@@ -322,16 +395,28 @@ Use `/handoff [focus]` to ask Echo to draft a Codex brief from the current conve
 
 Editing uses the executable named by `VISUAL`, then `EDITOR`, or defaults to `vi`. Briefs must be valid UTF-8 and fit within 16,000 bytes. Only `/handoff-send` opens Codex. A successful launch clears the draft. If launch fails, you can preview, edit, or retry it.
 
+## Use Codex by voice
+
+In a simulated call (**F3**), say “Open Codex in the Echo project” using the
+name of a saved folder, then “Ask Codex where we are.” Echo says which tab and
+directory will receive the message and reads it back. Say “Confirm,” “Cancel,”
+or “Correct it to …”. Echo sends only when the Codex composer appears empty.
+
+Say “Read the latest reply from Codex” to hear the exact saved reply, or
+“Summarize where we are” to hear a summary of that reply. This uses the
+selected native session's saved response when available. Use Watch to provide
+other context for Echo's own opinion.
+
 ## Share context from a Codex tab
 
 Use `/tabs` to find the Codex tab's index, then `/capture <index>` to attach its recent terminal output to your next message. For a smaller excerpt, copy the passage you want to discuss into your Echo message. You can ask for a second opinion, a question to raise, or an explanation of what Codex just did.
 
 Open **Workspace → Watch**, or type `/watch` in fullscreen Echo, and select
-a Codex tab. Choose **Ask Codex for a summary** to focus its pane and put
-the request in the tmux buffer. Paste into the empty Codex composer with
-**Ctrl-b**, then **]**, and send or queue it. Echo shows the summary
-automatically. If you leave Watch or the request takes more than three
-minutes, reopen the same Watch tab and choose **Check for summary**.
+a Codex tab. Choose **Ask Codex for a summary** and make sure its composer is
+empty. Click **Paste request** in Echo or press Enter there. Echo pastes the
+request into that pane and focuses Codex so you can send it. Echo shows the
+summary automatically. If you leave Watch or the request takes more than
+three minutes, reopen the same Watch tab and choose **Check for summary**.
 
 Echo previews the reply identified by the markers in that request. Choose
 **Edit** to revise the preview, **Back** to leave it unshared, or **Attach**
@@ -346,6 +431,6 @@ during a summary request or when you ask for an excerpt.
 
 Echo stores its conversations, summaries, personality, preferences, memories, and lorebooks in a local SQLite database under `.data` in the source checkout. Set `ECHO_DATA_DIR` to use a different directory. AWF stores each run in a private temporary directory that Echo removes when the turn ends.
 
-The model provider receives the current message, the local clock and time zone, and the context Echo selects for that turn. That can include your personality, profile, project brief, relevant memories and lorebook entries, the rolling summary, recent messages, and terminal output you explicitly attach with `/capture <index>`. `/tabs` lists the available indices. Long conversations are shortened in the provider request so the current message fits, while the stored transcript stays intact. ElevenLabs receives the reply text when Echo plays a response and the recorded audio when Echo transcribes dictation or a call turn. Submitted transcripts go to the configured chat provider as messages.
+The model provider receives the current message, the local clock and time zone, and the context Echo selects for that turn. For questions about system readings, it also receives the relevant measurements. That can include your personality, profile, project brief, relevant memories and lorebook entries, the rolling summary, recent messages, and terminal output you explicitly attach with `/capture <index>`. `/tabs` lists the available indices. Long conversations are shortened in the provider request so the current message fits, while the stored transcript stays intact. ElevenLabs receives the reply text when Echo plays a response and the recorded audio when Echo transcribes dictation or a call turn. Submitted transcripts go to the configured chat provider as messages.
 
 With the default provider, AWF launches a read-only Codex session in the background. The compatible chat provider works from the context Echo supplies. Native Codex tabs use their ordinary CLI permissions and history.

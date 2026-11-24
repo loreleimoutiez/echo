@@ -2,6 +2,14 @@ import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
+export const maxVoiceVolume = 300;
+
+export function parseVoiceVolume(value) {
+  if (!/^\d{1,3}$/.test(value)) return;
+  const percent = Number(value);
+  if (percent <= maxVoiceVolume) return percent;
+}
+
 export const resetPhrase = 'RESET CONVERSATIONS';
 export const resetWarning = 'Permanently delete ALL Echo conversations in every directory, including transcripts, summaries, and conversation metadata? Memories, settings, project context, and native Codex sessions are kept.';
 export const resetInstruction = `Type ${resetPhrase} and press Enter. Escape cancels.`;

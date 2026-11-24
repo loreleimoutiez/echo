@@ -1,9 +1,10 @@
 import blessed from 'blessed';
 import { rippleHeight, rippleWidth, voiceRipple } from './voice-ripple.mjs';
+import { highlightCodeBlocks } from './code-highlight.mjs';
 import { terminalPaste } from './terminal-paste.mjs';
 import { systemDashboard } from './system-info.mjs';
-import { buttonColors, defaultTheme, indexedColor, themeGroups, themeLabel, themes } from './theme.mjs';
-import { resetInstruction, resetWarning } from './workspace-controls.mjs';
+import { buttonColors, defaultTheme, indexedColor, themeLabel, themes } from './theme.mjs';
+import { maxVoiceVolume, resetInstruction, resetWarning } from './workspace-controls.mjs';
 
 const { canvas: defaultCanvas, panel, text, accent: mint, secondary: blue, muted } = themes[defaultTheme];
 const clean = value => String(value).toWellFormed()
@@ -17,13 +18,21 @@ const settingsMenus = {
     ['Memory', 'Memory'],
     ['Lorebooks', 'Lorebooks'],
     ['Theme', 'Theme'],
+    ['Voice', 'Voice'],
+    ['Reset conversations', 'reset'],
+    ['Discord activity', 'Discord activity'],
+  ],
+  'Discord activity': [
+    ['View current activity', 'discord'],
+    ['Working with Echo', 'discord', undefined, 'work'],
+    ['Working with Echo · Lo-fi', 'discord', undefined, 'lofi'],
+    ['Turn off activity', 'discord', undefined, 'off'],
   ],
   Theme: [
     ['Invert colors', 'theme-invert'],
     ['Custom accent', 'theme-accent', 'Hex color, for example #89c5ee'],
     ['Restore preset accent', 'theme-accent', undefined, 'default'],
-    ...Object.entries(themeGroups).flatMap(([group, names]) =>
-      names.map(name => [themeLabel(name) + ' · ' + group, 'theme', undefined, name])),
+    ...Object.keys(themes).map(name => [themeLabel(name), 'theme', undefined, name]),
   ],
   Personality: [
     ['View persona', 'identity'],
@@ -31,10 +40,25 @@ const settingsMenus = {
     ['Preview import', 'persona-import', 'Path to a Markdown or JSON persona'],
     ['Activate preview', 'persona-activate'],
     ['Export JSON', 'persona-export', 'New .json file path'],
+  ],
+  Voice: [
+    ['Playback volume', 'Playback volume'],
     ['Startup greeting', 'welcome-voice'],
     ['Generate ElevenLabs greeting', 'welcome-generate'],
     ['View voice ID', 'voice-id'],
     ['Set voice ID', 'voice-id', 'ElevenLabs voice ID'],
+  ],
+  'Playback volume': [
+    ['View current volume', 'volume'],
+    ['Mute', 'volume', undefined, '0'],
+    ['25%', 'volume', undefined, '25'],
+    ['50%', 'volume', undefined, '50'],
+    ['75%', 'volume', undefined, '75'],
+    ['100%', 'volume', undefined, '100'],
+    ['150%', 'volume', undefined, '150'],
+    ['200%', 'volume', undefined, '200'],
+    [`${maxVoiceVolume}%`, 'volume', undefined, String(maxVoiceVolume)],
+    ['Custom volume', 'volume', `Enter a volume from 0 to ${maxVoiceVolume}.`],
   ],
   Memory: [
     ['Review memories', 'Review memories'],
@@ -54,7 +78,7 @@ const settingsMenus = {
   ],
 };
 
-export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shutdown, voice, launch, workspaceTabs, tabAction, reset, settings, overview, theme, workspaceBackground, memories, contextUsed, watchTabs, watchPreview, watchPrepare, watchSummary, watchHasRequest, watchAttach, watchPending, watchClear, welcomeGenerate }) {
+export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shutdown, voice, copyText, launch, workspaceTabs, leaveWorkspace, tabAction, favoritePaths, toggleFavorite, favoriteSessions, workspacePresets, saveWorkspacePreset, removeWorkspacePreset, saveSessionFavorite, removeSessionFavorite, openSessionFavorite, reset, settings, overview, theme, workspaceBackground, memories, contextUsed, watchTabs, watchPreview, watchPrepare, watchPaste, watchSummary, watchHasRequest, watchAttach, watchPending, watchClear, welcomeGenerate }) {
   const input = process.stdin;
   const previousListeners = new Set(input.listeners('data'));
   const screen = blessed.screen({ input, fullUnicode: true, resizeTimeout: 0 });
@@ -111,15 +135,16 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     content: ' Escape / Cancel', style: { fg: text, bg: panel },
   });
   const actions = [
-    ['Echo', 'assistant'], ['Shell', 'shell'], ['Codex', 'codex'],
-    ['Help', 'help'], ['Reset conversations', 'reset'],
-    ['Settings', 'settings'], ['System', 'system'], ['Watch', 'watch'],
+    ['Echo', 'assistant'], ['Shell', 'shell'], ['Favorites', 'session-favorites'],
+    ['Watch', 'watch'], ['System', 'system'],
+    ...(leaveWorkspace ? [['Leave Echo', 'leave']] : []),
   ];
   let dialog;
   let watchItems;
   let watchTab;
   let watchPreviewTitle;
   let watchTimer;
+  let watchPasteReady = false;
   let watchExcerpt;
   let settingsMenu = 'Settings';
   let selection = 0;
@@ -139,6 +164,16 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   let tabError = '';
   let field = '';
   let launchAction;
+  let selectedFavorite;
+  let sessionFavorites = [];
+  let selectedPreset;
+  let selectedFolder;
+  let favoriteParent = 'Saved sessions';
+  let sessionFavoriteNotice = '';
+  let folderFavorites = [];
+  let favoriteIndex = -1;
+  let favoriteOffset = 0;
+  let directoryNotice = '';
 
   const helpBorder = help.border;
   const entries = messages.slice(-60).map(({ role, text }) => ({ role, text }));
@@ -148,6 +183,8 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   let message;
   let receive;
   let busy = false;
+  let failedTurn;
+  const recoveryButtons = ' [ Retry ] [ Edit message ]';
   let activity = 'Ready';
   let playing = false;
   let rippleStarted = 0;
@@ -196,12 +233,53 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     }
   }
 
+  function favoriteItem(item) {
+    return [
+      clean(item.name).replace(/\s+/g, ' ') + ' · ' + clean(item.directory).replace(/\s+/g, ' '),
+      'favorite-details', undefined, item,
+    ];
+  }
+
   function settingsItems() {
+    if (settingsMenu === 'Favorites') return [
+      ['Add folder favorite', 'add-folder-favorite', 'Type or paste a folder path, then press Enter.'],
+      ['Saved folders', 'Saved folders'],
+      ['Saved sessions', 'Saved sessions'],
+      ['Saved workspaces', 'Saved workspaces'],
+    ];
+    if (settingsMenu === 'Saved folders') {
+      const paths = favoritePaths();
+      return paths.length ? paths.map(folder => [clean(folder), 'folder-details', undefined, folder])
+        : [['No saved folders.']];
+    }
+    if (settingsMenu === 'Folder details') return [
+      [clean(selectedFolder)],
+      ['Open Shell here', 'favorite-shell'],
+      ['Open Echo here', 'favorite-echo'],
+      ['Remove folder favorite', 'favorite-remove-folder'],
+    ];
+    if (settingsMenu === 'Saved sessions') return sessionFavorites.length ? sessionFavorites.map(favoriteItem)
+      : [['No saved sessions. Right-click a tab to save it.']];
+    if (settingsMenu === 'Saved workspaces') return [
+      ['Save current workspace', 'save-workspace', 'Enter a name for this group of tabs.'],
+      ...workspacePresets().map(preset => [clean(preset.name), 'preset-details', undefined, preset]),
+    ];
+    if (settingsMenu === 'Workspace preset') return [
+      ['Open whole workspace', 'open-preset'],
+      ...selectedPreset.tabs.map(favoriteItem),
+      ['Remove saved workspace', 'remove-preset'],
+    ];
+    if (settingsMenu === 'Favorite details') return [
+      ['Open session', 'open-favorite'],
+      ...(favoriteParent === 'Saved sessions' ? [['Remove saved session', 'remove-favorite']] : []),
+    ];
     if (settingsMenu === 'Watch') return watchItems;
     if (settingsMenu === 'Watch tab') return [
       ['Ask Codex for a summary', 'watch-prepare'],
       ...(watchHasRequest(watchTab.pane) ? [['Check for summary', 'watch-summary']] : []),
       ['Share recent excerpt', 'watch-preview'],
+      ['Ask → Paste request → Send'],
+      ['Send in Codex. Review here.'],
     ];
     if (settingsMenu === 'Review memories') {
       return memoryRows.length ? memoryRows.map(row => [
@@ -262,22 +340,20 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       const description = {
         assistant: 'Open a dedicated Echo conversation in a folder.',
         shell: 'Open a shell in a folder.',
-        codex: 'Open a native Codex session in a folder.',
-        help: 'Look up keyboard shortcuts and chat commands.',
-        reset: 'Clear saved conversations after confirmation.',
-        settings: 'Manage the persona, memory, lorebooks, and theme.',
+        leave: 'Close the interface and keep all tabs running.',
         system: 'See disk space, memory, and temperatures.',
         watch: 'Share a summary or excerpt from a Codex tab.',
+        'session-favorites': 'Manage saved folders, sessions, and named workspaces.',
       };
       return clean(label) + '\n\n' + description[action] + '\n\nPress Enter or click the action to open it.';
     }
-    return clean(label) + '\n[ Switch ]\n[ Close tab ]' + (tab.codex ? '\n[ Watch ]' : '')
+    return clean(label) + '\n[ Switch ]\n[ Close tab ]' + (tab.codex ? '\n[ Watch ]' : '') + '\n[ ☆ Save session ]'
       + '\n\nFolder\n' + clean(tab.directory || 'Unknown')
       + (tab.active ? '\n\nCurrently open' : '') + (tabError ? '\n\n' + clean(tabError) : '');
   }
 
   function tabHints(tab) {
-    return '[ Back ]  Enter Switch · K Close' + (tab.codex ? ' · W Watch' : '');
+    return '[ Back ]  Enter Switch · K Close · P Favorite' + (tab.codex ? ' · W Watch' : '');
   }
 
   function useTab(action) {
@@ -286,6 +362,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       return openSettings('Watch tab');
     }
     if (action === 'close') return openControl('tab-close');
+    if (action === 'favorite') return openControl('favorite-session');
     try {
       tabAction(action, tabDetail.id);
       if (action === 'kill') return openControl('workspace');
@@ -307,12 +384,24 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     settingsButton.left = workspace.hidden ? '100%-9' : '100%-20';
     header.right = (workspace.hidden ? 0 : 11) + (settingsButton.hidden ? 0 : 9);
     overviewBar.hidden = !currentOverview || rows < 9 || Boolean(dialog);
-    if (currentOverview) overviewBar.setContent('  ' + clean(
-      `Profile: ${currentOverview.profile}  ·  ${currentOverview.summary}`,
-    ).replace(/[\n\t]/g, ' '));
+    if (currentOverview) {
+      const profile = clean(`Profile: ${currentOverview.profile}`).replace(/[\n\t]/g, ' ');
+      const full = '  ' + profile + '  ·  ' + clean(currentOverview.summary);
+      const compact = currentOverview.compact ?? currentOverview.summary;
+      const metrics = width(compact) > columns ? compact.split(' · ').reduce((lines, item) => {
+        const last = lines.at(-1);
+        if (last && width(last + ' · ' + item) <= columns) lines[lines.length - 1] = last + ' · ' + item;
+        else lines.push(item);
+        return lines;
+      }, []) : [compact];
+      const lines = width(full) <= columns ? [full]
+        : rows >= 12 ? ['  ' + profile, ...metrics] : [compact];
+      overviewBar.height = lines.length;
+      overviewBar.setContent(lines.join('\n'));
+    }
     status.hidden = rows < 5;
     shortcuts.hidden = rows < 3;
-    transcript.top = rows >= 9 ? 2 : rows >= 4 ? 1 : 0;
+    transcript.top = rows >= 9 ? 1 + (overviewBar.hidden ? 1 : overviewBar.height) : rows >= 4 ? 1 : 0;
     ripple.hidden = !playing || Boolean(dialog) || !help.hidden || rows < 18 || columns < rippleWidth + 2;
     transcript.bottom = (rows >= 9 ? 4 : rows >= 5 ? 3 : 2) + (ripple.hidden ? 0 : rippleHeight);
     if (!ripple.hidden) ripple.setContent(voiceRipple(performance.now() - rippleStarted, palette));
@@ -348,9 +437,11 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     const hints = columns >= 90
       ? ' F1 Help   F2 Mic   F3 Call   F4 Dictate & send   F5 Workspace   F6 Settings'
       : ' F1 Help  F6 Settings  F5 Workspace  F2 Mic  F3 Call  F4 Send';
-    shortcuts.setContent(help.hidden ? hints : ' Esc Close   ↑/↓ PgUp/PgDn Scroll');
+    shortcuts.setContent(help.hidden
+      ? (failedTurn && !busy && !voice?.active ? recoveryButtons : hints)
+      : ' Esc Close   ↑/↓ PgUp/PgDn Scroll');
     const inSettings = dialog === 'settings';
-    const editing = dialog === 'reset' || dialog === 'directory' || (inSettings && settingsPrompt);
+    const editing = dialog === 'reset' || dialog === 'directory' || dialog === 'favorite-session' || (inSettings && settingsPrompt);
     const menu = inSettings && !settingsPrompt && !settingsResult;
     const workspaceMenu = dialog === 'workspace';
     const tabMenu = dialog === 'tab-detail';
@@ -378,10 +469,26 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       if (workspaceSplit) workspaceDetail.setContent(workspaceDetails(workspaceItems[selection]));
       control.setScroll(offset);
     }
+    if (dialog === 'directory') {
+      control.wrap = false;
+      const capacity = Math.max(0, rows - control.top - control.bottom - 4);
+      favoriteOffset = Math.max(0, favoriteIndex - capacity + 1, Math.min(favoriteOffset, favoriteIndex));
+      const entries = folderFavorites.slice(favoriteOffset, favoriteOffset + capacity).map((folder, index) => {
+        const label = clean(folder).replace(/\s/g, ' ');
+        const visible = width(label) > columns - 6 ? '…' + label.slice(-Math.max(1, columns - 7)) : label;
+        return menuButton(visible, favoriteOffset + index === favoriteIndex, false);
+      });
+      control.setContent(`Open ${launchAction[0]} in which folder?\n`
+        + (directoryNotice ? clean(directoryNotice).replace(/\s+/g, ' ') : 'Enter opens the tab. Blank uses current folder.')
+        + '\n' + clean(cwd).replace(/\s+/g, ' ') + '\nFavorites' + (entries.length ? '\n' + entries.join('\n') : ''));
+      control.setScroll(0);
+    }
     if (tabMenu) control.setContent(workspaceDetails([tabDetail.index + ' · ' + tabDetail.name, 'tab', tabDetail]));
     if (dialog === 'system' && currentOverview?.info) {
       const offset = control.getScroll();
-      control.setContent('System\n\n' + systemDashboard(currentOverview.info, columns));
+      const quotas = currentOverview.quotas?.length
+        ? '\n\nUsage quotas\n' + currentOverview.quotas.join('\n') : '';
+      control.setContent('System\n\n' + systemDashboard(currentOverview.info, columns) + quotas);
       control.setScroll(offset);
     }
     if (menu) {
@@ -398,14 +505,16 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     controlField.setContent(Array.from(field.replace(/\s/g, ' ')).slice(-Math.max(1, columns - 1)).join('') + '▏');
     cancel.hidden = !footer || rows < (editing ? 3 : 2);
     cancel.setContent(inSettings
-      ? (editing ? 'Esc Back · Enter Apply' : menu ? '[ Back ]  ' + (settingsMenu === 'Theme'
+      ? (watchPasteReady ? '[ Back ] [ Paste request ]' : editing ? 'Esc Back · Enter Apply' : menu ? '[ Back ]  ' + (settingsMenu === 'Theme'
         ? (settingsFeedback || themeLabel(palette.name) + (palette.inverted ? ' · Inverted' : ' · Active'))
         : (settingsFeedback || '↑/↓ · Enter')) : 'Esc Back · ↑/↓ Scroll')
       : dialog === 'watch-preview' ? '[ Back ] [ Attach ] [ Edit ]'
       : workspaceSplit && workspaceItems[selection]?.[2] ? tabHints(workspaceItems[selection][2])
-      : workspaceMenu ? '[ Back ]  ↑/↓ · Enter · 1–8'
+      : workspaceMenu ? `[ Back ]  ↑/↓ · Enter · 1–${actions.length}`
       : tabMenu ? tabHints(tabDetail)
       : dialog === 'tab-close' ? '[ Back ] [ Confirm close ]'
+      : dialog === 'directory' ? '[ Back ] [ ☆ Save/remove folder ]'
+      : dialog === 'favorite-session' ? '[ Back ]  Enter saves'
         : dialog === 'system' ? ' Escape / Close' : ' Escape / Cancel');
     if (following && !transcript.hidden) transcript.setScrollPerc(100);
     screen.render();
@@ -415,7 +524,8 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     transcript.setContent(entries.map(entry => {
       const role = entry.role === 'user' ? `\x1b[1;38;5;${indexedColor(palette.secondary)}mYou\x1b[0m`
         : entry.role === 'assistant' ? `\x1b[1;38;5;${indexedColor(palette.accent)}mEcho\x1b[0m` : '';
-      return (role ? role + '\n' : '') + clean(entry.text);
+      const text = clean(entry.text);
+      return (role ? role + '\n' : '') + (entry.role === 'assistant' ? highlightCodeBlocks(text, palette) : text);
     }).join('\n\n'));
     draw();
   }
@@ -441,11 +551,18 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
         tab.index + ' · ' + tab.name + (tab.active ? '  *' : ''), 'tab', tab,
       ])];
     }
-    field = '';
+    field = kind === 'favorite-session' ? tabDetail.session || '' : '';
+    sessionFavoriteNotice = '';
+    if (kind === 'directory') {
+      folderFavorites = favoritePaths();
+      favoriteIndex = -1;
+      favoriteOffset = 0;
+      directoryNotice = '';
+    }
     control.wrap = true;
     control.setContent(kind === 'reset' ? resetWarning + '\n\n' + resetInstruction
+      : kind === 'favorite-session' ? favoritePrompt()
       : kind === 'tab-close' ? 'Close tab ' + clean(tabDetail.name) + '? Its running processes will stop.\n\nPress Enter to confirm.'
-      : kind === 'directory' ? `Open ${launchAction[0]} in which folder?\nEnter opens the tab. Leave blank to use the current folder.\n\n${clean(cwd)}`
         : kind === 'system' ? clean('System\n\n' + (currentOverview?.details ?? 'Unavailable'))
         : '');
     control.setScroll(0);
@@ -462,22 +579,26 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       if (workspaceSplit) return draw();
       return openControl('tab-detail');
     }
-    if (action === 'reset' || action === 'system') return openControl(action);
-    if (action === 'watch') return openSettings('Watch');
-    if (action === 'settings') return openSettings();
-    if (action === 'help') {
+    if (action === 'system') return openControl(action);
+    if (action === 'leave') {
       dialog = undefined;
-      return openHelp();
+      draw();
+      try { leaveWorkspace(); } catch (error) { append(error.message); }
+      return;
     }
+    if (action === 'watch') return openSettings('Watch');
+    if (action === 'session-favorites') return openSettings('Favorites');
     launchAction = item;
     openControl('directory');
   }
 
   function openSettings(menu = 'Settings', index = 0) {
     clearTimeout(watchTimer);
+    watchPasteReady = false;
     help.hide();
     dialog = 'settings';
     settingsMenu = menu;
+    if (menu === 'Saved sessions') sessionFavorites = favoriteSessions();
     if (menu === 'Watch') {
       try {
         watchItems = watchTabs().map(tab => [clean(tab.label), 'watch-tab', undefined, tab]);
@@ -537,7 +658,49 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     selection = index;
     const [, name, guidance, value] = action;
     if (!name) return;
+    if (name === 'reset') return openControl('reset');
     if (name === 'Review memories' || name === 'Context used') return openSettings(name);
+    if (['Saved folders', 'Saved sessions', 'Saved workspaces'].includes(name)) return openSettings(name);
+    if (name === 'folder-details') {
+      selectedFolder = value;
+      return openSettings('Folder details');
+    }
+    if (name === 'favorite-remove-folder') {
+      toggleFavorite(selectedFolder);
+      return openSettings('Saved folders');
+    }
+    if (name === 'favorite-shell' || name === 'favorite-echo') {
+      try { launch(name === 'favorite-shell' ? 'shell' : 'assistant', selectedFolder); }
+      catch (error) { append(error.message); }
+      return;
+    }
+    if (name === 'preset-details') {
+      selectedPreset = value;
+      return openSettings('Workspace preset');
+    }
+    if (name === 'remove-preset') {
+      removeWorkspacePreset(selectedPreset.name);
+      return openSettings('Saved workspaces');
+    }
+    if (name === 'favorite-details') {
+      selectedFavorite = value;
+      favoriteParent = settingsMenu;
+      return openSettings('Favorite details');
+    }
+    if (name === 'open-favorite' || name === 'open-preset') {
+      const failed = [];
+      const paired = new Set();
+      for (const item of name === 'open-favorite' ? [selectedFavorite] : selectedPreset.tabs) {
+        try { openSessionFavorite(item, paired); } catch (error) { failed.push(item.name + ': ' + error.message); }
+      }
+      dialog = undefined;
+      append(failed.length ? failed.join('\n') : 'Saved sessions opened.');
+      return;
+    }
+    if (name === 'remove-favorite') {
+      removeSessionFavorite(selectedFavorite);
+      return openSettings('Saved sessions');
+    }
     if (name === 'welcome-generate') {
       settingsResult = true;
       const waiting = 'Generating the ElevenLabs greeting…';
@@ -567,7 +730,11 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       try {
         if (name === 'watch-prepare') {
           watchPrepare(watchTab.pane);
-          return waitForWatchSummary();
+          settingsResult = true;
+          watchPasteReady = true;
+          control.setContent('Paste the summary request into the Codex composer when it is empty. Echo then focuses Codex so you can send it.');
+          control.setScroll(0);
+          return draw();
         } else {
           watchExcerpt = name === 'watch-summary' ? watchSummary(watchTab.pane) : watchPreview(watchTab.pane);
           if (!watchExcerpt) return waitForWatchSummary();
@@ -617,12 +784,26 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   function settingsKey(ch, key) {
     if (key.name === 'escape' || key.full === 'C-c') {
       if (settingsPrompt || settingsResult) return openSettings(settingsMenu, selection);
-      if (settingsMenu === 'Watch') return openControl('workspace');
+      if (settingsMenu === 'Favorite details') return openSettings(favoriteParent);
+      if (settingsMenu === 'Folder details') return openSettings('Saved folders');
+      if (settingsMenu === 'Workspace preset') return openSettings('Saved workspaces');
+      if (['Saved folders', 'Saved sessions', 'Saved workspaces'].includes(settingsMenu)) return openSettings('Favorites');
+      if (settingsMenu === 'Watch' || settingsMenu === 'Favorites') return openControl('workspace');
       if (settingsMenu === 'Watch tab') return openSettings('Watch');
+      if (settingsMenu === 'Playback volume') return openSettings('Voice');
       if (settingsMenu === 'Memory details') return openSettings(memoryMenu);
       if (settingsMenu === 'Review memories' || settingsMenu === 'Context used') return openSettings('Memory');
       if (settingsMenu !== 'Settings') return openSettings();
       dialog = undefined;
+    } else if (watchPasteReady && key.full === 'enter') {
+      watchPasteReady = false;
+      try {
+        watchPaste(watchTab.pane);
+        return waitForWatchSummary();
+      } catch (error) {
+        control.setContent(clean(error.message));
+        return draw();
+      }
     } else if (settingsPrompt || settingsResult) {
       const page = Math.max(1, control.height - 1);
       const scroll = { up: -1, down: 1, pageup: -page, pagedown: page }[key.name];
@@ -632,6 +813,27 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
           watchExcerpt = field.trim().slice(0, 2500).toWellFormed();
           settingsPrompt = undefined;
           return showWatchPreview();
+        }
+        if (settingsPrompt === 'save-workspace') {
+          try {
+            saveWorkspacePreset(field.trim());
+            return openSettings('Saved workspaces');
+          } catch (error) {
+            control.setContent(clean(error.message));
+            return draw();
+          }
+        }
+        if (settingsPrompt === 'add-folder-favorite') {
+          try {
+            const added = toggleFavorite(field.trim(), true);
+            settingsPrompt = undefined;
+            settingsResult = true;
+            control.setContent(added ? 'Folder added to favorites. Find it when you open a Shell or Echo tab.'
+              : 'This folder is already a favorite.');
+          } catch (error) {
+            control.setContent(clean(error.message));
+          }
+          return draw();
         }
         return runSettings(settingsPrompt, settingsMenu === 'Memory details'
           ? reviewedMemory.id + ' ' + field.trim() : field.trim());
@@ -648,7 +850,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   function waitForWatchSummary() {
     clearTimeout(watchTimer);
     settingsResult = true;
-    control.setContent('Waiting for Codex\n\nPaste into the empty Codex composer with Ctrl-b then ]. Send the request. '
+    control.setContent('Waiting for Codex\n\nSend the pasted request in Codex. '
       + 'The summary will appear here when ready.');
     control.setScroll(0);
     const deadline = Date.now() + 180000;
@@ -682,6 +884,25 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     draw();
   }
 
+  function changeFavorite() {
+    try {
+      const added = toggleFavorite(field);
+      folderFavorites = favoritePaths();
+      favoriteIndex = -1;
+      favoriteOffset = 0;
+      directoryNotice = added ? 'Favorite saved.' : 'Favorite removed.';
+    } catch (error) {
+      directoryNotice = error.message;
+    }
+    draw();
+  }
+
+  function favoritePrompt() {
+    return 'Favorite · ' + clean(tabDetail.name) + '\n' + clean(tabDetail.directory)
+      + (tabDetail.codex ? '\nOptional Codex session UUID. Blank opens the resume picker.' : '\nPress Enter to save this tab.')
+      + (sessionFavoriteNotice ? '\n\n' + clean(sessionFavoriteNotice) : '');
+  }
+
   function controlKey(ch, key) {
     if (dialog === 'settings') return settingsKey(ch, key);
     if (dialog === 'watch-preview') {
@@ -707,22 +928,40 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       return draw();
     }
     if (key.name === 'escape' || key.full === 'C-c') {
-      if (dialog === 'tab-close') return openControl('tab-detail');
+      if (dialog === 'tab-close' || dialog === 'favorite-session') return openControl('tab-detail');
       if (dialog === 'directory' || dialog === 'tab-detail') return openControl('workspace');
       dialog = undefined;
+    } else if (dialog === 'directory' && key.full === 'C-s') {
+      return changeFavorite();
+    } else if (dialog === 'directory' && ['up', 'down'].includes(key.name)) {
+      if (folderFavorites.length) {
+        const step = key.name === 'up' ? -1 : 1;
+        favoriteIndex = Math.max(0, Math.min(folderFavorites.length - 1, favoriteIndex + step));
+        field = folderFavorites[favoriteIndex];
+        directoryNotice = '';
+      }
+    } else if (dialog === 'favorite-session' && key.full === 'enter') {
+      try {
+        saveSessionFavorite(tabDetail, field.trim());
+        return openSettings('Saved sessions');
+      } catch (error) {
+        sessionFavoriteNotice = error.message;
+        control.setContent(favoritePrompt());
+      }
     } else if (dialog === 'tab-close') {
       if (key.full === 'enter') return useTab('kill');
     } else if (dialog === 'tab-detail') {
       if (key.full === 'enter') return useTab('switch');
       if (ch === 'k') return useTab('close');
+      if (ch === 'p') return useTab('favorite');
       if (ch === 'w' && tabDetail.codex) return useTab('watch');
     } else if (dialog === 'workspace') {
       const tab = workspaceItems[selection]?.[2];
-      if (tab && workspaceSplit && (key.full === 'enter' || ch === 'k' || (ch === 'w' && tab.codex))) {
+      if (tab && workspaceSplit && (key.full === 'enter' || ch === 'k' || ch === 'p' || (ch === 'w' && tab.codex))) {
         tabDetail = tab;
-        return useTab(ch === 'k' ? 'close' : ch === 'w' ? 'watch' : 'switch');
+        return useTab(ch === 'k' ? 'close' : ch === 'p' ? 'favorite' : ch === 'w' ? 'watch' : 'switch');
       }
-      if (/^[1-8]$/.test(ch)) return chooseAction(Number(ch) - 1);
+      if (/^[1-9]$/.test(ch) && Number(ch) <= actions.length) return chooseAction(Number(ch) - 1);
       if (key.full === 'enter') return chooseAction(selection);
       if (key.name === 'up' || key.full === 'S-tab') selection = (selection + workspaceItems.length - 1) % workspaceItems.length;
       if (key.name === 'down' || key.full === 'tab') selection = (selection + 1) % workspaceItems.length;
@@ -736,8 +975,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
           launch(launchAction[1], field);
           dialog = undefined;
         } catch (error) {
-          control.setContent(clean(error.message) + '\n\nChoose a folder and press Enter to retry.');
-          control.setScroll(0);
+          directoryNotice = error.message;
         }
         return draw();
       }
@@ -756,7 +994,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
 
   screen.enableMouse();
   function targetAt(x, y) {
-    if (!dialog && help.hidden && !overviewBar.hidden && y === 1) return 'system';
+    if (!dialog && help.hidden && !overviewBar.hidden && y >= 1 && y < 1 + overviewBar.height) return 'system';
     if (y !== 0) return;
     if (!workspace.hidden && x >= screen.width - 11) return 'workspace';
     if (!settingsButton.hidden && x >= screen.width - (workspace.hidden ? 9 : 20)) return 'settings';
@@ -778,8 +1016,130 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     if (action && x < width(action[0]) + 6) return index;
   }
 
+  let dragStart;
+  let dragEnd;
+  function transcriptBounds() {
+    if (dialog || !help.hidden || transcript.hidden || !transcript.lpos) return;
+    const { xi, xl, yi, yl, base } = transcript.lpos;
+    return { left: xi, right: xl - 2, top: yi, bottom: yl - 1, base };
+  }
+
+  function eachSelectedRow(bounds, visit) {
+    const before = dragStart.y < dragEnd.y || (dragStart.y === dragEnd.y && dragStart.x <= dragEnd.x);
+    const [start, end] = before ? [dragStart, dragEnd] : [dragEnd, dragStart];
+    for (let row = start.y; row <= end.y; row++) {
+      visit(row, row === start.y ? start.x : bounds.left, row === end.y ? end.x : bounds.right);
+    }
+  }
+
+  // Blessed's rendered cell grid preserves wide characters and widget boundaries.
+  screen.on('render', () => {
+    const bounds = transcriptBounds();
+    if (!dragStart || !dragEnd || !bounds) return;
+    eachSelectedRow(bounds, (row, from, to) => {
+      if (row < bounds.top || row > bounds.bottom) return;
+      const line = screen.lines[row];
+      for (let column = Math.max(from, bounds.left); column <= Math.min(to, bounds.right); column++) {
+        line[column][0] ^= 8 << 18; // Blessed's inverse-video attribute bit.
+      }
+      line.dirty = true;
+      screen.draw(row, row);
+    });
+  });
+
+  function handleSelection(event) {
+    if (!copyText) return false;
+    const bounds = transcriptBounds();
+    const { x, y, action, button } = event;
+    const inside = bounds && x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
+    const motion = action === 'mousemove' || (event.type === 'sgr' && (event.raw[0] & 32) !== 0);
+    if (dragStart && bounds && (motion || action === 'mouseup')) {
+      dragEnd = {
+        x: Math.max(bounds.left, Math.min(bounds.right, x)),
+        y: Math.max(bounds.top, Math.min(bounds.bottom, y)),
+      };
+      if (action === 'mouseup') {
+        if (dragStart.x !== dragEnd.x || dragStart.y !== dragEnd.y) {
+          let selected = '';
+          let previousLine;
+          eachSelectedRow(bounds, (row, from, to) => {
+            const line = bounds.base + row - bounds.top;
+            const rendered = transcript._clines[line];
+            if (rendered === undefined) return;
+            const logicalLine = transcript._clines.rtof[line];
+            if (previousLine !== undefined && logicalLine !== previousLine) selected += '\n';
+            previousLine = logicalLine;
+            const columns = width(rendered.replace(/\x1b\[[0-9;]*m|\x03/g, ''));
+            const end = Math.min(to + 1, bounds.left + columns);
+            if (from < end) {
+              selected += screen.lines[row].slice(from, end)
+                .map(cell => cell[1]).join('').replaceAll('\x03', '');
+            }
+          });
+          if (selected.trim()) {
+            try {
+              copyText(selected);
+              activity = 'Selection copied';
+            } catch (error) {
+              activity = error.message;
+            }
+          }
+        }
+        dragStart = dragEnd = undefined;
+      }
+      draw();
+      return true;
+    }
+    if (action === 'mousedown' && button === 'left' && !motion) {
+      dragStart = dragEnd = undefined;
+      if (inside) {
+        dragStart = { x, y };
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function scrollView(view, delta) {
+    dragStart = dragEnd = undefined;
+    view.scroll(delta);
+    if (view === transcript) {
+      const percent = view.getScrollPerc(true);
+      following = percent === -1 || percent >= 100;
+    }
+    draw();
+  }
+
+  function sendEntry(entry) {
+    busy = true;
+    following = true;
+    activity = 'Running command…';
+    if (receive) receive(entry);
+    else message = entry;
+  }
+
+  function recoverClick(x, y) {
+    if (dialog || !help.hidden || !failedTurn || busy || voice?.active || y !== shortcuts.atop) return false;
+    if (x >= 1 && x <= 9) {
+      sendEntry({ text: '', retry: true });
+    } else if (x >= 11 && x < recoveryButtons.length) {
+      if (draft) {
+        activity = 'Clear the current draft before editing the failed message.';
+      } else {
+        draft = failedTurn.text;
+        hasTranscript = failedTurn.hasTranscript;
+        cursor = draft.length;
+        activity = 'Edit the failed message, then press Enter.';
+      }
+    } else {
+      return false;
+    }
+    draw();
+    return true;
+  }
+
   screen.on('mouse', event => {
-    if (closed || suspended) return;
+    if (closed || suspended || handleSelection(event)) return;
     const { x, y } = event;
     const target = targetAt(x, y);
     if (event.action === 'mousemove') {
@@ -792,8 +1152,13 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       if (previous !== hovered || previousSetting !== settingsHover || previousAction !== workspaceHover) draw();
       return;
     }
-    if (dialog && (event.action === 'wheelup' || event.action === 'wheeldown')) {
+    if (event.action === 'wheelup' || event.action === 'wheeldown') {
       const delta = event.action === 'wheelup' ? -1 : 1;
+      if (!dialog) {
+        const view = help.hidden ? transcript : help;
+        if (y >= view.atop && y < view.atop + view.height) scrollView(view, delta * 3);
+        return;
+      }
       if (dialog === 'settings' && !settingsPrompt && !settingsResult) {
         return settingsKey('', { name: delta < 0 ? 'up' : 'down' });
       }
@@ -802,6 +1167,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       return draw();
     }
     if (event.action !== 'mousedown' || event.button !== 'left') return;
+    if (recoverClick(x, y)) return;
     if (target) {
       pressed = target;
       clearTimeout(clickTimer);
@@ -809,14 +1175,29 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       if (target === 'settings') return openSettings();
       return openControl(target);
     }
+    if (dialog === 'settings' && watchPasteReady && !cancel.hidden && y === screen.height - 1 && x >= 9 && x < 26) {
+      return settingsKey('', { full: 'enter' });
+    }
     if (dialog === 'watch-preview' && !cancel.hidden && y === screen.height - 1) {
       if (x >= 9 && x < 19) return controlKey('', { full: 'enter' });
       if (x >= 20 && x < 28) return controlKey('e', {});
     }
+    if (dialog === 'directory') {
+      if (!cancel.hidden && y === screen.height - 1 && x >= 9 && x < 33) return changeFavorite();
+      if (y >= control.top + 4 && y < screen.height - control.bottom) {
+        const index = favoriteOffset + y - control.top - 4;
+        if (folderFavorites[index]) {
+          favoriteIndex = index;
+          field = folderFavorites[index];
+          directoryNotice = '';
+          return draw();
+        }
+      }
+    }
     if (dialog === 'tab-close' && !cancel.hidden && y === screen.height - 1 && x >= 9 && x < 26) {
       return useTab('kill');
     }
-    if (!cancel.hidden && y === screen.height - 1 && x < (['settings', 'workspace', 'watch-preview', 'tab-detail', 'tab-close'].includes(dialog) ? 8 : 16)) {
+    if (!cancel.hidden && y === screen.height - 1 && x < (['settings', 'workspace', 'watch-preview', 'tab-detail', 'tab-close', 'directory', 'favorite-session'].includes(dialog) ? 8 : 16)) {
       return controlKey('', { name: 'escape' });
     }
     const focusedTab = workspaceSplit ? workspaceItems[selection]?.[2] : dialog === 'tab-detail' ? tabDetail : undefined;
@@ -824,9 +1205,9 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       const inset = workspaceSplit ? 1 : 0;
       const left = workspaceSplit ? workspaceDetail.left + inset : 0;
       const top = control.top + inset;
-      const buttons = ['switch', 'close', ...(focusedTab.codex ? ['watch'] : [])];
+      const buttons = ['switch', 'close', ...(focusedTab.codex ? ['watch'] : []), 'favorite'];
       const button = buttons[y - top - 1];
-      if (button && x >= left && x < left + (button === 'close' ? 13 : 10)) {
+      if (button && x >= left && x < left + (button === 'favorite' ? 18 : button === 'close' ? 13 : 10)) {
         tabDetail = focusedTab;
         return useTab(button);
       }
@@ -880,14 +1261,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     const view = help.hidden ? transcript : help;
     const page = Math.max(1, view.height - view.iheight - 1);
     const scroll = { up: -1, down: 1, pageup: -page, pagedown: page }[key.name];
-    if (scroll) {
-      view.scroll(scroll);
-      if (view === transcript) {
-        const percent = view.getScrollPerc(true);
-        following = percent === -1 || percent >= 100;
-      }
-      return draw();
-    }
+    if (scroll) return scrollView(view, scroll);
     if (!help.hidden) return;
 
     const graphemes = segmenter.segment(draft);
@@ -928,12 +1302,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
           return;
         }
         if (busy || !draft.trim()) return;
-        busy = true;
-        following = true;
-        activity = 'Running command…';
-        const entry = { text: draft, hasTranscript };
-        if (receive) receive(entry);
-        else message = entry;
+        sendEntry({ text: draft, hasTranscript });
         hasTranscript = false;
         draft = '';
         cursor = 0;
@@ -974,7 +1343,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     if (closed || suspended || !help.hidden) return;
     let content = clean(value);
     if (dialog) {
-      if (dialog !== 'directory' && !(dialog === 'settings' && settingsPrompt)) return;
+      if (!['directory', 'favorite-session'].includes(dialog) && !(dialog === 'settings' && settingsPrompt)) return;
       if (!['edit', 'watch-edit'].includes(settingsPrompt)) content = content.replace(/[\n\t]+/g, ' ').trimEnd();
       const limit = dialog === 'directory' ? 4096 : 32064;
       field += content.slice(0, Math.max(0, limit - field.length)).toWellFormed();
@@ -996,6 +1365,18 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     get suspended() { return suspended; },
     append,
     help: openHelp,
+    showFavoriteDialog(tab, kind) {
+      if (kind === 'session') {
+        tabDetail = tab;
+        openControl('favorite-session');
+      } else {
+        launchAction = [tab.codex ? 'Codex' : 'Shell', tab.codex ? 'codex' : 'shell'];
+        openControl('directory');
+        field = tab.directory;
+        directoryNotice = 'Click ☆ Save/remove folder to save this path.';
+        draw();
+      }
+    },
     clearDisplay() {
       entries.length = 0;
       following = true;
@@ -1003,6 +1384,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       renderEntries();
     },
     clearConversation() {
+      failedTurn = undefined;
       clearTimeout(watchTimer);
       entries.length = 0;
       message = undefined;
@@ -1025,6 +1407,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       if (dialog === 'system') control.setContent(clean('System\n\n' + (currentOverview?.details ?? 'Unavailable')));
       draw();
     },
+    recoverTurn(value) { failedTurn = value; draw(); },
     status(value) { activity = value; draw(); },
     voiceStatus(value) { voiceActivity = value; draw(); },
     insertTranscript(value) {

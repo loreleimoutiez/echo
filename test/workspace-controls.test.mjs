@@ -36,13 +36,13 @@ function fixture(t) {
 test('theme and custom accent are persisted across Echo launches', t => {
   const { cwd, store, env } = fixture(t);
   const run = input => spawnSync(launcher, ['_chat'], { cwd, env, input, encoding: 'utf8' });
-  const set = run('/theme brick\n/theme-accent #89c5ee\n/theme-invert\n/theme unknown\n/quit\n');
+  const set = run('/theme cranberry\n/theme-accent #89c5ee\n/theme-invert\n/theme unknown\n/quit\n');
   assert.equal(set.status, 0, set.stderr);
   assert.match(set.stdout, /Choose a theme/);
   const reopened = run('/theme\n/theme-accent\n/quit\n');
-  assert.match(reopened.stdout, /Theme: brick/);
+  assert.match(reopened.stdout, /Theme: cranberry/);
   assert.match(reopened.stdout, /Accent: #89c5ee/);
-  assert.equal(store.get('workspaceTheme'), 'brick');
+  assert.equal(store.get('workspaceTheme'), 'cranberry');
   assert.equal(store.get('workspaceThemeInverted'), 'true');
 });
 
@@ -187,26 +187,42 @@ try:
     keys(b'\x1b')
     expect(b'Profile: Default')
     click(45, 1)
-    expect(b'Reset conversations')
+    expect(b'Favorites')
     click(5, 3)  # Shell
     expect(b'Open Shell')
     keys(b'\r')
     expect(b'F5 Workspace')
     click(45, 1)
-    expect(b'Reset conversations')
-    keys(b'\x1b[B\x1b[B\r')  # Native Codex
-    expect(b'Open Codex')
-    keys(b'\x1b[200~selected directory\x1b[201~\r')
+    expect(b'Favorites')
+    keys(b'\x1b[B\r')  # Shell
+    expect(b'Open Shell')
+    keys(b'\x1b[200~selected directory\x1b[201~\x13')
+    expect(b'saved.')
+    keys(b'\x1b')
+    expect(b'[ Shell ]')
+    keys(b'2')
+    expect(b'Open Shell')
+    click(5, 6)
+    expect(b'/tmp/echo-controls-')
+    keys(b'\r')
     expect(b'F5 Workspace')
     click(45, 1)
-    expect(b'Reset conversations')
+    expect(b'Favorites')
     click(5, 2)  # Echo
     expect(b'Open Echo')
     keys(b'\r')
     expect(b'F5 Workspace')
     click(45, 1)
+    expect(b'Favorites')
+    keys(b'3')
+    expect(b'Add folder favorite')
+    keys(b'\r')
+    expect(b'Type or paste a folder path')
+    keys(b'.\r')
+    expect(b'Folder added')
+    keys(b'\x1b[17~')  # F6
     expect(b'Reset conversations')
-    click(5, 6)
+    click(5, 7)
     expect(b'Permanently delete ALL Echo conversations')
     keys(b'RESET CONVERSATIONS')
     keys(b'\x1b')
@@ -231,17 +247,19 @@ finally:
   assert.deepEqual(readFileSync(path.join(cwd, 'launches'), 'utf8').trim().split('\n').map(JSON.parse)
     .filter(args => args.includes('new-window')), [
     ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', cwd, '-n', 'Shell'],
-    ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', selected, '-n', 'Codex', 'env', '-u', 'ECHO_CHAT_API_KEY', 'codex'],
+    ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', selected, '-n', 'Shell'],
     ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', cwd, '-n', 'Echo', 'echo-tui', '_chat'],
   ]);
   assert.deepEqual(store.db.prepare('SELECT * FROM messages').all(), []);
+  assert.deepEqual(JSON.parse(store.get('workspaceFavorites')), [cwd, selected]);
 });
 
 test('the private tmux workspace enables status-tab clicks and keeps keyboard launch bindings', t => {
   const { cwd } = fixture(t);
-  const socket = path.join(cwd, 'tmux');
+  const socket = path.join(cwd, 'tmux socket');
   const run = (...args) => spawnSync('tmux', ['-S', socket, ...args], {
-    encoding: 'utf8', env: { ...process.env, TMUX: '' },
+    encoding: 'utf8', env: { ...process.env, PATH: `${path.dirname(launcher)}:${process.env.PATH}`,
+      ECHO_NODE_BIN: process.execPath, TMUX: '' },
   });
   const detachedConfig = path.join(cwd, 'tmux.conf');
   writeFileSync(detachedConfig, readFileSync(config, 'utf8') + '\nset -g exit-unattached off\n');
@@ -257,11 +275,12 @@ test('the private tmux workspace enables status-tab clicks and keeps keyboard la
   }
   const second = run('new-window', '-d', '-t', 'echo:', '-n', 'Shell', 'sleep 30');
   assert.equal(second.status, 0, second.stderr);
+  assert.equal(run('new-window', '-d', '-t', 'echo:4', '-n', 'Third', 'sleep 30').status, 0);
   const click = spawnSync('python3', ['-c', String.raw`
 import fcntl, os, pty, select, struct, subprocess, sys, termios, time
 socket = sys.argv[1]
 master, slave = pty.openpty()
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 18, 80, 0, 0))
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 26, 120, 0, 0))
 client = subprocess.Popen(['tmux', '-S', socket, 'attach-session', '-t', 'echo'],
                           stdin=slave, stdout=slave, stderr=slave)
 try:
@@ -271,7 +290,7 @@ try:
         if select.select([master], [], [], .1)[0]:
             output.extend(os.read(master, 65536))
     assert b'1:Shell' in output, repr(output)
-    os.write(master, b'\x1b[<0;21;1M\x1b[<0;21;1m')
+    os.write(master, b'\x1b[<0;14;1M\x1b[<0;14;1m')
     while time.monotonic() < deadline:
         name = subprocess.check_output(['tmux', '-S', socket, 'display-message', '-p', '#{window_name}'])
         if name.strip() == b'Shell':
@@ -279,6 +298,26 @@ try:
         time.sleep(.05)
     else:
         raise AssertionError('Click did not select the Shell tab')
+
+    def move(x, key, expected):
+        time.sleep(.6)
+        os.write(master, f'\x1b[<2;{x};1M\x1b[<2;{x};1m'.encode())
+        time.sleep(.2)
+        os.write(master, key)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            order = subprocess.check_output(['tmux', '-S', socket, 'list-windows', '-F', '#{window_name}'])
+            if order.splitlines() == expected:
+                break
+            time.sleep(.05)
+        else:
+            raise AssertionError((expected, order))
+        active = subprocess.check_output(['tmux', '-S', socket, 'display-message', '-p', '#{window_name}'])
+        assert active.strip() == b'Shell', active
+
+    move(5, b'r', [b'Shell', b'Echo', b'Third'])
+    move(14, b'r', [b'Shell', b'Third', b'Echo'])
+    move(26, b'l', [b'Shell', b'Echo', b'Third'])
 finally:
     client.terminate()
     client.wait(timeout=4)
@@ -297,6 +336,9 @@ test('native tabs mirror the same Echo draft and inherit its theme', t => {
   if (spawnSync('tmux', ['-V']).error?.code === 'ENOENT') return t.skip('tmux is unavailable.');
   stub('ffplay', `require('node:fs').appendFileSync(process.env.ECHO_DATA_DIR + '/greetings', process.argv.at(-1) + '\\n');`);
   stub('codex', `
+const fs = require('node:fs');
+const id = process.argv[2] === 'resume' ? process.argv[3] : process.env.TEST_CODEX_SESSION;
+if (id) fs.openSync(process.env.ECHO_DATA_DIR + '/rollout-2026-11-24T10-00-00-' + id + '.jsonl', 'a');
 console.log('Native Codex ready');
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const begin = line.match(/ECHO_[a-f0-9]+_BEGIN/)?.[0];
@@ -360,9 +402,9 @@ try:
     side = next(row.split()[0] for row in panes.splitlines() if dock.name in row)
     command('select-pane', '-t', side)
     os.write(master, b'/theme raspberry\r')
-    wait_for(lambda: 'bg=#faface' in command('show-options', '-gwv', 'window-active-style'),
+    wait_for(lambda: 'bg=#d7006f' in command('show-options', '-gwv', 'window-active-style'),
              'Shell and Echo backgrounds did not update')
-    wait_for(lambda: 'bg=#faface' in tmux(dock, 'show-options', '-gwv', 'window-style').stdout,
+    wait_for(lambda: 'bg=#d7006f' in tmux(dock, 'show-options', '-gwv', 'window-style').stdout,
              'Echo dock background did not update')
     command('set-buffer', 'shared Echo draft')
     os.write(master, b'\x02]')
@@ -373,19 +415,39 @@ try:
     assert 'Native Codex ready' in capture('-t', 'echo:2.0')
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 22, 90, 0, 0))
     wait_for(lambda: 'shared Echo draft' in capture('-t', 'echo:2.1'), 'Draft lost after resize')
+    def dock_width():
+        return tmux(dock, 'display-message', '-p', '#{window_width}').stdout.strip()
+    def shown_width(target):
+        return command('display-message', '-p', '-t', target, '#{pane_width}')
+
+    wait_for(lambda: shown_width('echo:2.1') == '50', 'Codex dock width changed with the terminal size')
+    command('resize-pane', '-t', side, '-x', '35')
+    command('select-window', '-t', 'echo:1')
+    wait_for(lambda: shown_width(side) == dock_width() == '50', 'Shell and Codex use different Echo widths')
+    command('select-window', '-t', 'echo:0')
+    wait_for(lambda: dock_width() == shown_width('echo:0.0') and int(dock_width() or 0) > int(shown_width('echo:2.1') or 0),
+             'Echo stayed at dock width after switching to the full tab')
+    wait_for(lambda: capture('-t', 'echo:0.0').split('\n', 1)[0].find('Settings') > 60,
+             'Echo did not redraw the full-width header before input')
+    command('select-window', '-t', 'echo:2')
+    wait_for(lambda: dock_width() == shown_width('echo:2.1'),
+             'Echo stayed at full width after returning to the dock')
+    wait_for(lambda: 'Settings' in capture('-t', 'echo:2.1').split('\n', 1)[0],
+             'Echo did not redraw the narrow header before input')
     command('select-pane', '-t', 'echo:2.1')
     os.write(master, b'\x15/workspace\r')
-    wait_for(lambda: 'Reset conversations' in capture('-t', 'echo:2.1'), 'Workspace did not open in the narrow dock')
+    wait_for(lambda: 'Favorites' in capture('-t', 'echo:2.1'), 'Workspace did not open in the narrow dock')
     os.write(master, b'\x1b[A\r')
     wait_for(lambda: '[ Switch ]' in capture('-t', 'echo:2.1') and '[ Watch ]' in capture('-t', 'echo:2.1'),
-             'Narrow workspace did not open the selected Codex tab details')
+             'Narrow workspace details: ' + dock_width() + '/' + shown_width('echo:2.1') + '\n' + capture('-t', 'echo:2.1'))
     os.write(master, b'w')
     wait_for(lambda: 'Ask Codex for a summary' in capture('-t', 'echo:2.1'), 'Watch summary menu missing')
     os.write(master, b'\r')
-    wait_for(lambda: 'Summarize this conversation' in command('show-buffer'), 'Watch request missing from buffer')
+    wait_for(lambda: 'Paste request' in capture('-t', 'echo:2.1'), 'Watch paste button missing')
+    os.write(master, b'\r')
+    wait_for(lambda: command('display-message', '-p', '#{pane_index}') == '0', 'Watch did not focus Codex')
     assert 'Keep the parser simple' not in capture('-t', 'echo:2.0')
-    assert command('display-message', '-p', '#{pane_index}') == '0'
-    os.write(master, b'\x02]\r')
+    os.write(master, b'\r')
     wait_for(lambda: 'Keep the parser simple' in capture('-t', 'echo:2.0'), 'Codex did not receive the request')
     command('select-pane', '-t', 'echo:2.1')
     wait_for(lambda: '[ Attach ]' in capture('-t', 'echo:2.1') and 'Keep the parser simple' in capture('-t', 'echo:2.1'),
@@ -405,8 +467,32 @@ try:
     first, second = map(json.loads, requests.read_text().splitlines())
     assert first['terminalCapture'] == 'Edited: keep the parser simple.'
     assert 'terminalCapture' not in second
+    wait_for(lambda: 'Ready' in capture('-t', 'echo:2.1'), 'Echo stayed busy')
+    native_pid = command('display-message', '-p', '-t', 'echo:2.0', '#{pane_pid}')
+    echo_pid = tmux(dock, 'display-message', '-p', '#{pane_pid}').stdout.strip()
+    os.write(master, b'/reload\r')
+    wait_for(lambda: tmux(dock, 'display-message', '-p', '#{pane_pid}').stdout.strip() not in ('', echo_pid),
+             'Echo process did not reload')
+    assert command('display-message', '-p', '-t', 'echo:2.0', '#{pane_pid}') == native_pid
+    wait_for(lambda: 'Settings' in capture('-t', 'echo:2.1'), 'Reloaded Echo did not draw')
     os.write(master, b'/workspace\r')
-    wait_for(lambda: 'Reset conversations' in capture('-t', 'echo:2.1'), 'Workspace did not reopen')
+    wait_for(lambda: 'Favorites' in capture('-t', 'echo:2.1'), 'Workspace did not reopen')
+    os.write(master, b'\x1b[A\r')
+    wait_for(lambda: '[ Close tab ]' in capture('-t', 'echo:2.1'), 'Close tab action missing')
+    active_format = command('show-options', '-gwv', 'window-status-current-format')
+    assert '[#I:#W]' in active_format
+    assert active_format == command('display-message', '-p', '-t', 'echo:2', '#{window-status-current-format}')
+    os.write(master, b'\x1b[<2;21;1M\x1b[<2;21;1m')
+    time.sleep(.2)
+    os.write(master, b's')
+    wait_for(lambda: 'Optional Codex session UUID' in capture('-t', 'echo:2.1'), 'Favorite session prompt missing')
+    favorite_id = '12345678-1234-1234-1234-123456789abc'
+    os.write(master, favorite_id.encode() + b'\r')
+    wait_for(lambda: 'Codex · /' in capture('-t', 'echo:2.1'), 'Session favorite was not saved')
+    os.write(master, b'\x03')
+    wait_for(lambda: 'Saved folders' in capture('-t', 'echo:2.1'), 'Favorites did not reopen')
+    os.write(master, b'\x03')
+    wait_for(lambda: 'Favorites' in capture('-t', 'echo:2.1'), 'Workspace did not reopen')
     os.write(master, b'\x1b[A\r')
     wait_for(lambda: '[ Close tab ]' in capture('-t', 'echo:2.1'), 'Close tab action missing')
     os.write(master, b'k')
@@ -414,18 +500,98 @@ try:
     assert 'Codex' in command('list-windows')
     os.write(master, b'\r')
     wait_for(lambda: 'Codex' not in command('list-windows'), 'Confirmed Codex tab did not close')
+    command('select-window', '-t', 'echo:1')
+    command('select-pane', '-t', 'echo:1.1')
+    wait_for(lambda: 'Settings' in capture('-t', 'echo:1.1'), 'Echo not visible in Shell')
+    os.write(master, b'\x1b[15~')  # F5
+    wait_for(lambda: 'Favorites' in capture('-t', 'echo:1.1'), 'Session favorites menu missing')
+    os.write(master, b'3')
+    wait_for(lambda: 'Saved sessions' in capture('-t', 'echo:1.1'), 'Saved sessions action missing')
+    os.write(master, b'\x1b[B\x1b[B\r')
+    wait_for(lambda: 'Codex · /' in capture('-t', 'echo:1.1'), 'Saved Codex session missing')
+    os.write(master, b'\r')
+    wait_for(lambda: 'Open session' in capture('-t', 'echo:1.1'), 'Open action missing')
+    os.write(master, b'\r')
+    wait_for(lambda: 'resume ' + favorite_id in command('list-panes', '-s', '-t', 'echo:', '-F', '#{pane_start_command}'),
+             'Favorite did not invoke Codex resume with the saved UUID')
     assert len(greetings.read_text().splitlines()) == 1
-    os.write(master, b'\x02d')
+    wait_for(lambda: len(command('list-panes', '-F', '#{pane_id}').splitlines()) == 2,
+             'Restored Codex dock did not finish attaching')
+    original_panes = command('list-panes', '-s', '-t', 'echo:', '-F', '#{pane_id} #{pane_pid}')
+    active = command('display-message', '-p', '#{window_index}')
+    target = f'echo:{active}.1'
+    command('select-pane', '-t', target)
+    os.write(master, b'/copy\r')
+    wait_for(lambda: command('show-buffer') == 'Watch test reply', 'Echo reply did not reach the tmux buffer')
+    left = int(command('display-message', '-p', '-t', target, '#{pane_left}'))
+    top = int(command('display-message', '-p', '-t', target, '#{pane_top}'))
+    lines = capture('-t', target).splitlines()
+    row = next(index for index, line in enumerate(lines) if 'Watch test reply' in line)
+    x = left + lines[row].index('Watch test reply') + 1
+    y = top + row + 2
+    os.write(master, f'\x1b[<0;{x};{y}M\x1b[<32;{x + 4};{y}M\x1b[<0;{x + 4};{y}m'.encode())
+    wait_for(lambda: command('show-buffer') == 'Watch', 'Mouse drag did not copy only the selected Echo text')
+    os.write(master, b'\x1b[15~3')
+    wait_for(lambda: 'Saved workspaces' in capture('-t', target), 'Favorites does not list saved workspaces')
+    os.write(master, b'\x1b[A\r')
+    wait_for(lambda: 'Save current workspace' in capture('-t', target), 'Save workspace action missing')
+    os.write(master, b'\rEcho work\r')
+    wait_for(lambda: 'Echo work' in capture('-t', target), 'Workspace was not saved')
+    os.write(master, b'\x1b[B\r')
+    wait_for(lambda: 'Open whole workspace' in capture('-t', target), 'Workspace group actions missing')
+    os.write(master, b'\r')
+    wait_for(lambda: 'Saved sessions opened.' in capture('-t', target), 'Workspace group did not open')
+    assert command('list-panes', '-s', '-t', 'echo:', '-F', '#{pane_id} #{pane_pid}') == original_panes
+    command('select-pane', '-t', target)
+    os.write(master, b'\x1b[15~')  # F5 opens Workspace
+    wait_for(lambda: 'Leave Echo' in capture('-t', target), 'Leave Echo action missing')
+    left = int(command('display-message', '-p', '-t', target, '#{pane_left}'))
+    os.write(master, f'\x1b[<0;{left + 5};8M\x1b[<0;{left + 5};8m'.encode())
+    wait_for(lambda: child.poll() is not None, 'Leave Echo did not detach')
     assert child.wait(timeout=5) == 0
-    assert tmux(dock, 'has-session').returncode != 0
+    assert tmux(dock, 'has-session').returncode == 0
+    child = subprocess.Popen([sys.argv[1]], stdin=slave, stdout=slave, stderr=slave)
+    wait_for(lambda: command('list-clients', '-F', '#{client_session}') == 'echo', 'Echo did not reattach')
+    reopened_panes = command('list-panes', '-s', '-t', 'echo:', '-F', '#{pane_id} #{pane_pid}')
+    assert reopened_panes == original_panes, (original_panes, reopened_panes)
+    new_id = '87654321-1234-1234-1234-123456789abc'
+    command('set-environment', 'TEST_CODEX_SESSION', new_id)
+    command('new-window', '-n', 'Second Codex', '-c', os.getcwd(), 'codex')
+    snapshot = next(pathlib.Path(os.environ['ECHO_DATA_DIR']).glob('workspace-*.json'))
+    wait_for(lambda: new_id in snapshot.read_text() and favorite_id in snapshot.read_text(),
+             'Workspace did not record both conversation IDs')
+    os.write(master, b'\x02X')
+    prompt = bytearray()
+    def stop_prompt():
+        if select.select([master], [], [], .08)[0]:
+            prompt.extend(os.read(master, 65536))
+        return b'Close Echo and all running tabs?' in prompt
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not stop_prompt():
+        pass
+    assert b'Close Echo and all running tabs?' in prompt
+    os.write(master, b'y')
+    wait_for(lambda: tmux(workspace, 'has-session').returncode != 0, 'Workspace stayed alive after stopping')
+    assert child.wait(timeout=5) == 0
+    wait_for(lambda: tmux(dock, 'has-session').returncode != 0, 'Echo dock stayed alive after stopping')
+    child = subprocess.Popen([sys.argv[1]], stdin=slave, stdout=slave, stderr=slave)
+    def resumed():
+        panes = command('list-panes', '-s', '-t', 'echo:', '-F', '#{window_name} #{pane_start_command}')
+        return ('Codex env -u ECHO_CHAT_API_KEY codex resume ' + favorite_id in panes
+                and 'Second Codex env -u ECHO_CHAT_API_KEY codex resume ' + new_id in panes)
+    wait_for(resumed, 'Fresh workspace did not resume both exact conversations')
+    windows = command('list-windows', '-F', '#{window_name}').splitlines()
+    assert windows == ['Echo', 'Shell', 'Codex', 'Second Codex'], windows
 finally:
+    for socket_file in socket_dir.glob('tmux-*/echo-*'):
+        tmux(socket_file, 'kill-server')
     if child.poll() is None:
         child.terminate()
         child.wait(timeout=5)
     os.close(slave)
     os.close(master)
 `, launcher], {
-    cwd, encoding: 'utf8', timeout: 30000,
+    cwd, encoding: 'utf8', timeout: 50000,
     env: { ...env, ECHO_TMUX_SOCKET: '', TMUX_TMPDIR: cwd, ECHO_CHAT_PROVIDER: 'openai-compatible',
       ECHO_CHAT_BASE_URL: 'http://127.0.0.1:31337', ECHO_CHAT_MODEL: 'mock', ELEVENLABS_API_KEY: '', ELEVENLABS_VOICE_ID: '' },
   });

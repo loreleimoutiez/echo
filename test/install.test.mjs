@@ -20,7 +20,7 @@ function fixture(t) {
   const command = join(home, '.local/bin/echo-tui');
   const log = join(directory, 'npm log');
   for (const folder of [root, cwd, nodeDir, tools]) mkdirSync(folder, { recursive: true });
-  for (const name of ['install.sh', 'start.sh', 'package-lock.json', 'bin', 'assets', 'src/workspace.mjs', 'src/workspace-controls.mjs', 'src/theme.mjs', 'workspace.tmux.conf']) {
+  for (const name of ['install.sh', 'start.sh', 'package-lock.json', 'bin', 'assets', 'src/workspace.mjs', 'src/workspace-controls.mjs', 'src/workspace-restore.mjs', 'src/theme.mjs', 'workspace.tmux.conf']) {
     cpSync(new URL('../' + name, import.meta.url), join(root, name), { recursive: true });
   }
   mkdirSync(join(root, 'node_modules'), { recursive: true });

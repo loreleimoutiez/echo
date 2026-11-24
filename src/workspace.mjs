@@ -1,18 +1,20 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { parseEnv } from 'node:util';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { savedTheme, tmuxThemeCommands } from './theme.mjs';
-import { workspaceDirectory, workspaceTabArgs } from './workspace-controls.mjs';
+import { tmuxArgument, workspaceDirectory, workspaceTabArgs } from './workspace-controls.mjs';
+import { captureWorkspace, restoreMainIndex, restoreWorkspace, restoredMainDirectory, savedWorkspace } from './workspace-restore.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const [mode, directory, ...extra] = process.argv.slice(2);
 const socket = process.env.ECHO_TMUX_SOCKET;
 const dockSocket = process.env.ECHO_DOCK_SOCKET;
 const help = `Usage: echo-tui [shell|codex|assistant] [directory]
+       echo-tui reload  (from a shell tab inside Echo)
        echo-tui --help
 
 Echo workspace shortcuts (press Ctrl-b first)
@@ -23,12 +25,13 @@ Echo workspace shortcuts (press Ctrl-b first)
   n/p   Next/previous tab
   ,     Rename the current tab (or right-click a tab and choose Rename)
   &     Close a tab
-  Q     Close the workspace and all its tabs
+  Q/d   Leave Echo and keep tabs running
+  X     Stop the workspace and all its tabs
   ?     List shortcuts
 
 Click a tab in the tmux status bar to switch. In Echo, F5 or Workspace opens
 the launcher, and F6 opens Echo Settings. From a shell, echo-tui shell, codex, or assistant can open tabs
-in a different directory. Closing the workspace closes its running terminals.`;
+in a different directory. Open Echo again to return to running tabs.`;
 
 function terminal(args, env = process.env) {
   const result = spawnSync('tmux', args, { stdio: 'inherit', env });
@@ -36,17 +39,20 @@ function terminal(args, env = process.env) {
   return result.status ?? 1;
 }
 
+function dataDirectory(project) {
+  let directory = process.env.ECHO_DATA_DIR;
+  for (const name of ['.env.local', '.env']) {
+    const file = path.join(root, name);
+    if (directory === undefined && existsSync(file)) directory = parseEnv(readFileSync(file, 'utf8')).ECHO_DATA_DIR;
+  }
+  return path.isAbsolute(directory || '') ? directory
+    : directory ? path.resolve(workspaceDirectory(project), directory) : path.join(root, '.data');
+}
+
 function initialTheme(project) {
   let database;
   try {
-    let directory = process.env.ECHO_DATA_DIR;
-    for (const name of ['.env.local', '.env']) {
-      const file = path.join(root, name);
-      if (directory === undefined && existsSync(file)) directory = parseEnv(readFileSync(file, 'utf8')).ECHO_DATA_DIR;
-    }
-    directory ||= path.join(root, '.data');
-    const file = path.resolve(path.isAbsolute(directory) ? directory : path.resolve(workspaceDirectory(project), directory),
-      'echo.sqlite');
+    const file = path.join(dataDirectory(project), 'echo.sqlite');
     if (existsSync(file)) {
       database = new DatabaseSync(file, { readOnly: true });
       const setting = database.prepare('SELECT value FROM settings WHERE key = ?');
@@ -65,41 +71,130 @@ function dockClient(name, split = false) {
   return ['env', '-u', 'TMUX', '-u', 'TMUX_PANE', ...view, 'tmux', '-T', 'RGB', '-L', name, 'attach-session', '-t', 'echo'];
 }
 
+const dockColumns = 50;
+
 function splitDock(name, target) {
-  return ['split-window', '-d', '-h', '-l', '38%', '-t', target, ...dockClient(name, true)];
+  return ['split-window', '-d', '-h', '-l', String(dockColumns), '-t', target, ...dockClient(name, true)];
 }
 
 function startWorkspace(mode, directory) {
-  const name = `echo-${randomUUID()}`;
+  const interactive = process.stdin.isTTY && process.stdout.isTTY;
+  const namespace = createHash('sha256').update(JSON.stringify([
+    root, process.env.ECHO_DATA_DIR ? path.resolve(process.env.ECHO_DATA_DIR) : '',
+  ])).digest('hex').slice(0, 24);
+  const name = `echo-${interactive ? namespace : randomUUID()}`;
+  const workspaceExists = () => spawnSync('tmux', ['-L', name, 'has-session', '-t', '=echo'],
+    { stdio: 'ignore' }).status === 0;
   const features = /^(truecolor|24bit)$/i.test(process.env.COLORTERM ?? '') ? ['-T', 'RGB'] : [];
   const themeCommands = tmuxThemeCommands(initialTheme(directory));
-  const args = workspaceTabArgs(mode, directory);
+  let args = workspaceTabArgs(mode, directory);
   const env = { ...process.env, ECHO_TMUX_SOCKET: name, TMUX: '' };
-  const dock = process.stdin.isTTY && process.stdout.isTTY ? `${name}-dock` : undefined;
+  const dock = interactive ? `${name}-dock` : undefined;
   const start = ['new-session', '-s', 'echo'];
   const launcher = [...features, '-L', name, '-f', path.join(root, 'workspace.tmux.conf')];
 
   if (!dock) {
     if (mode === 'codex') delete env.ECHO_CHAT_API_KEY;
-    return terminal([...launcher, ...start, ...args, ';', ...themeCommands], env);
+    return terminal([...launcher, ...start, ...args, ';', ...themeCommands,
+      ';', 'set-option', '-g', 'exit-unattached', 'on',
+    ], env);
   }
   env.ECHO_DOCK_SOCKET = dock;
+  const snapshot = path.join(dataDirectory(directory), `workspace-${namespace}.json`);
+  const serverPid = () => spawnSync('tmux', ['-L', name, 'display-message', '-p', '-t', 'echo:', '#{pid}'],
+    { encoding: 'utf8' }).stdout?.trim();
+  const stopDock = () => spawnSync('tmux', ['-L', dock, 'kill-server'], { env, stdio: 'ignore' });
+  function attachWorkspace() {
+    const pid = serverPid();
+    const marker = spawnSync('tmux', ['-L', name, 'show-options', '-qv', '-t', 'echo:', '@echo_snapshot_watcher'],
+      { encoding: 'utf8' }).stdout?.trim();
+    if (/^\d+$/.test(pid ?? '') && !marker) {
+      const watcher = spawn(process.execPath, [fileURLToPath(import.meta.url), '_snapshot-workspace', snapshot, pid],
+        { detached: true, env, stdio: 'ignore' });
+      watcher.on('error', () => {});
+      watcher.unref();
+    }
+    try {
+      return terminal([...features, '-L', name, 'attach-session', '-t', '=echo'], env);
+    } finally {
+      if (!workspaceExists()) stopDock();
+      else captureWorkspace(name, dock, snapshot, serverPid());
+    }
+  }
+  if (workspaceExists()) {
+    if (mode !== 'assistant' || directory) {
+      const status = terminal(['-L', name, 'new-window', '-t', 'echo:', ...args], env);
+      if (status !== 0) return status;
+    }
+    return attachWorkspace();
+  }
+  const restore = mode === 'assistant' && !directory;
+  const saved = restore ? savedWorkspace(snapshot) : { tabs: [] };
+  const mainDirectory = restoredMainDirectory(saved, directory);
+  if (restore) {
+    args = workspaceTabArgs(mode, mainDirectory);
+    if (typeof saved.mainName === 'string') args[3] = tmuxArgument(saved.mainName);
+  }
   const status = terminal([
-    '-L', dock, '-f', '/dev/null', ...start, '-d', ...workspaceTabArgs('assistant', directory), '--welcome',
+    '-L', dock, '-f', '/dev/null', ...start, '-d', ...workspaceTabArgs('assistant', mainDirectory), '--welcome',
     ';', 'set-option', '-t', 'echo', 'status', 'off',
     ';', 'set-option', '-t', 'echo', 'prefix', 'None',
-    ';', 'set-hook', '-g', 'client-attached', 'set-option -g exit-unattached on',
     ';', ...themeCommands,
   ], env);
   if (status !== 0) return status;
-  try {
-    if (mode === 'codex') delete env.ECHO_CHAT_API_KEY;
-    const window = mode === 'assistant' ? [...args.slice(0, 4), ...dockClient(dock)] : args;
-    const split = mode === 'assistant' ? [] : [';', ...splitDock(dock, 'echo:0')];
-    return terminal([...launcher, ...start, ...window, ';', ...themeCommands, ...split], env);
-  } finally {
-    spawnSync('tmux', ['-L', dock, 'kill-server'], { env, stdio: 'ignore' });
+  if (mode === 'codex') delete env.ECHO_CHAT_API_KEY;
+  const window = mode === 'assistant' ? [...args.slice(0, 4), ...dockClient(dock)] : args;
+  const split = mode === 'assistant' ? [] : [';', ...splitDock(dock, 'echo:0')];
+  const started = terminal([...launcher, ...start, '-d', ...window, ';', ...themeCommands, ...split], env);
+  if (started !== 0) {
+    stopDock();
+    return started;
   }
+  if (restore && (saved.tabs.length || Number.isSafeInteger(saved.mainIndex))) {
+    if (!Number.isSafeInteger(saved.mainIndex)) {
+      const occupied = new Set(saved.tabs.map(tab => tab?.index));
+      saved.mainIndex = 0;
+      while (occupied.has(saved.mainIndex)) saved.mainIndex++;
+    }
+    restoreWorkspace(name, saved, restoreMainIndex(name, saved));
+  }
+  return attachWorkspace();
+}
+
+function swapTab(socketPath, source, direction) {
+  const result = spawnSync('tmux', ['-S', socketPath, 'list-windows', '-t', '=echo', '-F', '#{window_id} #{window_active}'],
+    { encoding: 'utf8' });
+  if (result.status !== 0) return;
+  const windows = result.stdout.trim().split('\n').map(line => line.split(' '));
+  const index = windows.findIndex(([id]) => id === source);
+  if (index < 0) return;
+  const neighbor = windows[index + (direction === 'left' ? -1 : 1)]?.[0];
+  if (!neighbor) return;
+  const active = windows.find(([, selected]) => selected === '1')?.[0];
+  const keepFocus = active ? [';', 'select-window', '-t', active] : [];
+  terminal(['-S', socketPath, 'swap-window', '-d', '-s', source, '-t', neighbor, ...keepFocus]);
+}
+
+function resizeDock() {
+  const result = spawnSync('tmux', ['-L', socket, 'list-panes', '-t', 'echo:', '-F',
+    '#{pane_id} #{pane_width} #{pane_height} #{window_width} #{pane_start_command}'], { encoding: 'utf8' });
+  if (result.status !== 0) return;
+  const view = result.stdout.split('\n').find(line => line.includes(dockSocket) && line.includes('attach-session'));
+  const size = view?.match(/^(%\d+) (\d+) (\d+) (\d+) /);
+  if (!size) return;
+  const [, pane, paneWidth, paneHeight, windowWidth] = size;
+  let columns = Number(paneWidth);
+  if (view.includes('ECHO_DOCK_VIEW=1')) {
+    const width = Number(windowWidth);
+    const desired = Math.min(dockColumns, Math.max(1, width - Math.min(28, Math.floor(width / 2)) - 1));
+    if (columns !== desired) {
+      const resized = spawnSync('tmux', ['-L', socket, 'resize-pane', '-t', pane, '-x', String(desired)],
+        { stdio: 'ignore' });
+      if (resized.status === 0) columns = desired;
+    }
+  }
+  spawnSync('tmux', ['-L', dockSocket, 'resize-window', '-t', 'echo:', '-x', String(columns), '-y', paneHeight],
+    { stdio: 'ignore' });
 }
 
 function closeEmptyTerminalTabs() {
@@ -117,8 +212,27 @@ function closeEmptyTerminalTabs() {
 try {
   if (mode === '--help' || mode === '-h') {
     console.log(help);
+  } else if (mode === 'reload' && !directory) {
+    if (!socket || !dockSocket) throw Error('Run echo-tui reload from a shell tab inside the Echo workspace.');
+    const status = terminal(['-L', socket, 'source-file', path.join(root, 'workspace.tmux.conf')]);
+    process.exitCode = status || terminal(['-L', dockSocket, 'respawn-pane', '-k', '-t', 'echo:', 'echo-tui', '_chat']);
+  } else if (mode === '_snapshot-workspace' && socket && dockSocket && path.isAbsolute(directory ?? '')
+      && extra.length === 1 && /^\d+$/.test(extra[0])) {
+    const capture = () => captureWorkspace(socket, dockSocket, directory, extra[0]);
+    const marker = spawnSync('tmux', ['-L', socket, 'set-option', '-o', '-t', 'echo:', '@echo_snapshot_watcher',
+      String(process.pid)], { stdio: 'ignore' });
+    if (marker.status === 0 && capture()) {
+      const timer = setInterval(() => {
+        if (!capture()) clearInterval(timer);
+      }, 1500);
+    }
+  } else if (mode === '_swap-tab' && path.isAbsolute(directory ?? '') && extra.length === 2
+      && /^@\d+$/.test(extra[0]) && ['left', 'right'].includes(extra[1])) {
+    swapTab(directory, ...extra);
   } else if (mode === '_dock-panel' && socket && dockSocket && /^@\d+$/.test(directory ?? '') && !extra.length) {
     process.exitCode = terminal(['-L', socket, ...splitDock(dockSocket, directory)]);
+  } else if (mode === '_dock-resize' && socket && dockSocket && !directory) {
+    resizeDock();
   } else if (mode === '_dock-cleanup' && socket && dockSocket && !directory) {
     closeEmptyTerminalTabs();
   } else if (mode === '_chat' && !extra.length && (!directory || directory === '--welcome')) {

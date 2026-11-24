@@ -74,3 +74,52 @@ test('AWF context preserves ranked memory selection when it fits', () => {
   ]);
   assert.equal(serializeContext(context), JSON.stringify(context));
 });
+
+test('chat includes only the requested machine readings and omits them from handoffs', () => {
+  const store = {
+    get: () => '',
+    card: () => undefined,
+    getMessages: () => [],
+    memories: () => [],
+    cards: () => [],
+  };
+  const project = { ...session, cwd: process.cwd() };
+  const ask = (message, options) => contextFor(store, project, message, undefined, options).system;
+  const temperature = ask('Quelle est la température du CPU ?');
+  assert.deepEqual(Object.keys(temperature), ['cpuCelsius']);
+  assert.ok(temperature.cpuCelsius === null || Number.isFinite(temperature.cpuCelsius));
+  const capacities = ask('Combien de RAM et d’espace disque reste-t-il ?');
+  assert.ok(capacities.ramBytes.total > 0);
+  assert.ok(capacities.projectFilesystemBytes.total > 0);
+  assert.equal(ask('Tu te rappelles de moi ?'), undefined);
+  assert.equal(ask('Quelle est la température du CPU ?', { handoff: true }), undefined);
+});
+
+test('memory questions retrieve the requested scope and the prior turn’s references', () => {
+  const rows = [
+    { id: 'personal', scope: 'personal', text: 'Prefers short replies' },
+    { id: 'project', scope: 'project', text: 'The workspace is local-first' },
+  ];
+  const projectCard = { id: 'card', title: 'Storage', text: 'Use SQLite', enabled: true, keywords: 'storage' };
+  const settings = new Map([
+    ['lastMemories:echo', JSON.stringify([{ id: 'project', scope: 'project' }])],
+    ['lastReferences:echo', JSON.stringify([{ id: 'card' }])],
+  ]);
+  const store = {
+    get: key => settings.get(key) || '',
+    card: () => undefined,
+    getMessages: () => [],
+    memories: () => rows,
+    cards: () => [projectCard],
+  };
+  const personal = contextFor(store, session, 'Qu’est-ce que tu sais de moi ?');
+  assert.equal(personal.memoryReview, 'personal');
+  assert.deepEqual(personal.memories, [rows[0]]);
+  const project = contextFor(store, session, 'What do you know about this project?');
+  assert.equal(project.memoryReview, 'project');
+  assert.deepEqual(project.memories, [rows[1]]);
+  const previous = contextFor(store, session, 'Pourquoi tu me proposes ça ?');
+  assert.equal(previous.memoryReview, 'previous');
+  assert.deepEqual(previous.memories, [rows[1]]);
+  assert.deepEqual(previous.references, [{ id: 'card', title: 'Storage', text: 'Use SQLite' }]);
+});

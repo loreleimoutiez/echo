@@ -10,9 +10,19 @@ export function terminalPaste(input, listeners, insert) {
   let chunks;
   let size = 0;
   let timer;
-  const forward = data => {
+  const emit = data => {
     if (!data.length) return;
     for (const listener of listeners) listener.call(input, data);
+  };
+  const forward = data => {
+    // Blessed recognizes only the first SGR mouse event in a read.
+    let offset = 0;
+    for (const match of data.toString('latin1').matchAll(/\x1b\[<\d+;\d+;\d+[mM]/g)) {
+      emit(data.subarray(offset, match.index));
+      offset = match.index + match[0].length;
+      emit(data.subarray(match.index, offset));
+    }
+    emit(data.subarray(offset));
   };
   function receive(data) {
     clearTimeout(timer);

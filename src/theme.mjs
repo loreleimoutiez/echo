@@ -1,25 +1,36 @@
 import colors from 'blessed/lib/colors.js';
 
-// Preset pairs, ordered as background and foreground.
+// Preset colors sampled from the supplied Randoma11y screenshots, in capture order.
 const pairs = {
-  raspberry: ['#faface', '#c40c6f'],
-  olive: ['#fcfbd5', '#776f1c'],
-  sage: ['#d0d4bd', '#1a1207'],
-  mint: ['#92ef89', '#29362a'],
-  periwinkle: ['#ffffff', '#6e64e9'],
-  indigo: ['#281f62', '#daee4b'],
-  fern: ['#0d5719', '#faffc4'],
-  brick: ['#752b26', '#feff99'],
-  teal: ['#1f2221', '#97ffea'],
-  amber: ['#241114', '#f5ea32'],
+  honey: ['#713f12', '#fef9c3'],
+  lagoon: ['#00f7cf', '#003d36'],
+  'electric-blue': ['#002284', '#00ffff'],
+  spring: ['#8ae575', '#351226'],
+  orchid: ['#891664', '#f5f800'],
+  jade: ['#00f56e', '#152d1f'],
+  iris: ['#6e60e4', '#f9fff5'],
+  wisteria: ['#e5fab7', '#7015be'],
+  cranberry: ['#ad001d', '#89ffd1'],
+  cobalt: ['#0058b3', '#e2f97a'],
+  'sea-glass': ['#a6e1cf', '#002673'],
+  ochre: ['#a74300', '#ecf88e'],
+  raspberry: ['#d7006f', '#fffdf6'],
+  lilac: ['#aa41cd', '#f2fff5'],
+  linen: ['#7e7253', '#f8fcf8'],
+  meadow: ['#007f17', '#f8fe5b'],
+  rosewood: ['#8d5c5e', '#e9fbe9'],
+  'slate-blue': ['#5e6d9c', '#fdfaf0'],
+  ultraviolet: ['#a722f9', '#ebffff'],
+  garnet: ['#6f0700', '#92e9eb'],
+  sunflower: ['#19231c', '#f1ce00'],
+  lime: ['#8ae700', '#2d0f1c'],
+  emerald: ['#300e18', '#00ff8d'],
+  aubergine: ['#270047', '#bee3a2'],
+  magenta: ['#9e006d', '#d3fb00'],
 };
 
-export const defaultTheme = 'teal';
-export const themeGroups = {
-  'Light': ['raspberry', 'olive', 'sage', 'mint', 'periwinkle'],
-  'Dark': ['indigo', 'fern', 'brick', 'teal', 'amber'],
-};
-export const themeLabel = name => name[0].toUpperCase() + name.slice(1);
+export const defaultTheme = 'honey';
+export const themeLabel = name => name.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
 
 export const isAccent = value => /^#[\da-f]{6}$/i.test(value);
 
@@ -31,11 +42,20 @@ export function resolveTheme(name, accent, inverted = false) {
   const panel = contrastScore(contrastEdge([canvas, tint]), [canvas, tint]) >= 4.5 ? tint : canvas;
   const backgrounds = [canvas, panel];
   const text = readable(foreground, backgrounds, 4.5);
-  const defaultAccent = mix(text, '#009e97', 0.28);
+  const light = contrastText(canvas) === '#000000';
+  const themeHue = hue(pair[0]) ?? hue(pair[1]) ?? 0;
+  const shade = (offset, saturation = 0.62) => hueColor(themeHue + offset, saturation, light ? 0.32 : 0.76);
+  const defaultAccent = shade(25);
+  const codeCanvas = mix(canvas, light ? '#ffffff' : '#000000', 0.45);
+  const codeColors = [shade(35), shade(155), shade(90), shade(220), shade(0, 0.25)];
   return {
     name, canvas, panel, text, inverted,
     muted: readable(mix(text, canvas, 0.22), backgrounds),
-    secondary: readable(mix(text, '#7f58ce', 0.26), backgrounds),
+    secondary: readable(shade(205), backgrounds),
+    codeCanvas,
+    codeText: readable(text, [codeCanvas]),
+    syntax: Object.fromEntries(['keyword', 'string', 'literal', 'symbol', 'comment'].map((kind, index) =>
+      [kind, readable(codeColors[index], [codeCanvas])])),
     accent: readable(isAccent(accent) ? accent : defaultAccent, backgrounds),
   };
 }
@@ -62,11 +82,27 @@ export function tmuxThemeCommands(palette) {
     ...['window-style', 'window-active-style'].flatMap(option =>
       ['set-option', '-w', '-g', option, terminalStyle, ';']),
     'set-option', '-w', '-g', 'mode-style', highlight, ';',
-    'set-option', '-t', 'echo', 'window-status-current-format', `#[${highlight}] #I:#W `,
+    'set-option', '-gw', 'window-status-current-format', `#[${highlight},underscore] [#I:#W] #[default]`,
   ];
 }
 
 const channelsOf = color => color.slice(1).match(/../g).map(value => parseInt(value, 16));
+
+function hue(color) {
+  const [r, g, b] = channelsOf(color);
+  if (Math.max(r, g, b) - Math.min(r, g, b) < 12) return undefined;
+  return Math.atan2(Math.sqrt(3) * (g - b), 2 * r - g - b) * 180 / Math.PI;
+}
+
+function hueColor(hue, saturation, lightness) {
+  const component = offset => {
+    const position = ((offset + hue / 30) % 12 + 12) % 12;
+    const amplitude = saturation * Math.min(lightness, 1 - lightness);
+    return Math.round(255 * (lightness - amplitude * Math.max(-1, Math.min(position - 3, 9 - position, 1))))
+      .toString(16).padStart(2, '0');
+  };
+  return '#' + [0, 8, 4].map(component).join('');
+}
 
 function luminance(color) {
   const channels = channelsOf(color).map(value => value / 255)

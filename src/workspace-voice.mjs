@@ -1,4 +1,4 @@
-export function createWorkspaceVoice({ audio, status, insert, submit, autoVoice, report }) {
+export function createWorkspaceVoice({ audio, status, insert, submit, autoVoice, report, onCancel }) {
   let session;
 
   async function run(current) {
@@ -65,6 +65,7 @@ export function createWorkspaceVoice({ audio, status, insert, submit, autoVoice,
   }
 
   function cancel() {
+    onCancel?.();
     if (!session) return false;
     if (!session.controller.signal.aborted) {
       session.controller.abort();

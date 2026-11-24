@@ -29,17 +29,24 @@ function temperature(file) {
 
 function temperatures(sys) {
   const readings = { cpu: [], gpu: [] };
+  const firmwareGpu = [];
   const hwmon = path.join(sys, 'class/hwmon');
   for (const entry of files(hwmon)) {
     const directory = path.join(hwmon, entry);
     const name = read(path.join(directory, 'name'));
     const group = /^(coretemp|k10temp|zenpower|cpu_thermal)$/.test(name) ? 'cpu'
       : /^(amdgpu|nouveau|i915|xe|nvidia)$/.test(name) ? 'gpu' : undefined;
-    if (!group) continue;
+    const dell = /^(dell_ddv|dell_smm)$/.test(name);
+    if (!group && !dell) continue;
     for (const file of files(directory)) {
       if (!/^temp\d+_input$/.test(file)) continue;
       const value = temperature(path.join(directory, file));
-      if (value !== undefined) readings[group].push(value);
+      if (value === undefined) continue;
+      if (group) {
+        readings[group].push(value);
+      } else if (/^(?:video|gpu)$/i.test(read(path.join(directory, file.replace('_input', '_label'))))) {
+        firmwareGpu.push(value);
+      }
     }
   }
   const thermal = path.join(sys, 'class/thermal');
@@ -53,6 +60,7 @@ function temperatures(sys) {
     const value = temperature(path.join(directory, 'temp'));
     if (value !== undefined) readings[group].push(value);
   }
+  if (!readings.gpu.length) readings.gpu = firmwareGpu;
   return Object.fromEntries(Object.entries(readings)
     .filter(([, values]) => values.length)
     .map(([name, values]) => [name, Math.max(...values)]));
@@ -76,11 +84,25 @@ export function systemInfo(directory, { proc = '/proc', sys = '/sys' } = {}) {
 
 const capacity = bytes => `${(bytes / gib).toFixed(bytes / gib >= 10 ? 0 : 1)} GiB`;
 
-export function systemSummary(info) {
+function usedPercent(metric) {
+  if (!metric || !Number.isFinite(metric.total) || metric.total <= 0 || !Number.isFinite(metric.available)) return;
+  return Math.round(Math.max(0, Math.min(1, 1 - metric.available / metric.total)) * 100);
+}
+
+export function systemSummary(info, compact = false) {
+  if (compact) {
+    return [
+      info.disk ? `Disk ${capacity(info.disk.available).replace(' GiB', 'G')}` : 'Disk —',
+      `RAM ${usedPercent(info.ram) ?? '—'}%`,
+      info.cpu === undefined ? 'CPU —' : `CPU ${info.cpu}°`,
+      info.gpu === undefined ? 'GPU —' : `GPU ${info.gpu}°`,
+    ].join(' · ');
+  }
   return [
     info.disk && `Disk ${capacity(info.disk.available)} free`,
     `RAM ${capacity(info.ram.available)} available`,
     info.cpu !== undefined && `CPU ${info.cpu}°C`,
+    info.gpu !== undefined && `GPU ${info.gpu}°C`,
   ].filter(Boolean).join('  ·  ');
 }
 

@@ -63,20 +63,18 @@ function tmuxStatus() {
   const pane = process.env.TMUX_PANE;
   if (!socket || !process.env.TMUX || !/^%\d+$/.test(pane)) return;
   const run = (...args) => spawnSync('tmux', ['-L', socket, ...args], { encoding: 'utf8', timeout: 150 });
-  const window = run('display-message', '-p', '-t', pane, '#{window_id}').stdout?.trim();
   return (option, value) => {
-    if (option === '@echo_elevenlabs') {
-      run('set-option', ...(value ? ['-t', 'echo', option, value] : ['-u', '-t', 'echo', option]));
-      return;
-    }
-    if (!/^@\d+$/.test(window)) return;
-    const args = value ? ['-w', '-t', window, option, value] : ['-wu', '-t', window, option];
-    run('set-option', ...args, ';', 'refresh-client', '-S');
+    if (value) run('set-option', '-t', 'echo', option, value);
   };
 }
 
-export function createPresence({ status = tmuxStatus(), read = readCodexQuota, autoQuota = true, voiceEnabled = () => false, readVoice } = {}) {
+export function createPresence({ status = tmuxStatus(), read = readCodexQuota, autoQuota = true, voiceEnabled = () => false, readVoice, readRouter } = {}) {
   const controller = new AbortController();
+  const latest = new Map();
+  function publish(option, label) {
+    latest.set(option, label);
+    status?.(option, label);
+  }
   let check;
   let voiceCheck;
   function refresh() {
@@ -85,7 +83,7 @@ export function createPresence({ status = tmuxStatus(), read = readCodexQuota, a
       check = Promise.resolve().then(() => read({ signal: controller.signal })).catch(() => [])
         .then(windows => {
           if (!controller.signal.aborted) {
-            status?.('@echo_quota', windows.length ? `Codex ${remainingLabel(windows[0])}` : 'Codex quota unavailable');
+            publish('@echo_quota', windows.length ? `Codex ${remainingLabel(windows[0])}` : 'Codex quota unavailable');
           }
           return windows;
         }).finally(() => { check = undefined; });
@@ -98,39 +96,55 @@ export function createPresence({ status = tmuxStatus(), read = readCodexQuota, a
       voiceCheck = Promise.resolve().then(() => readVoice(controller.signal)).catch(() => null)
         .then(remaining => {
           const label = Number.isFinite(remaining) ? `ElevenLabs ${remainingPercent(remaining)}` : 'ElevenLabs quota unavailable';
-          if (!controller.signal.aborted) status?.('@echo_elevenlabs', label);
+          if (!controller.signal.aborted) publish('@echo_elevenlabs', label);
           return label;
         }).finally(() => { voiceCheck = undefined; });
     }
     return voiceCheck;
   }
+  let routerCheck;
+  function refreshRouter() {
+    if (!readRouter || controller.signal.aborted) return Promise.resolve('');
+    if (!routerCheck) {
+      routerCheck = Promise.resolve().then(() => readRouter(controller.signal))
+        .catch(() => 'OpenRouter quota unavailable')
+        .then(label => {
+          if (!controller.signal.aborted) publish('@echo_openrouter', label);
+          return label;
+        }).finally(() => { routerCheck = undefined; });
+    }
+    return routerCheck;
+  }
   let timer;
-  if (status && (autoQuota || readVoice)) {
+  if (status && (autoQuota || readVoice || readRouter)) {
     if (autoQuota) {
-      status('@echo_quota', 'Codex quota …');
+      publish('@echo_quota', 'Codex quota …');
       void refresh();
     }
     void refreshVoice();
+    void refreshRouter();
     timer = setInterval(() => {
       if (autoQuota) void refresh();
       void refreshVoice();
+      void refreshRouter();
     }, quotaInterval).unref();
   }
   return {
     refreshVoice,
+    snapshot: () => [...latest.values()],
     async quota() {
-      const [windows, voice] = await Promise.all([refresh(), refreshVoice()]);
+      const [windows, voice, router] = await Promise.all([refresh(), refreshVoice(), refreshRouter()]);
       const codex = windows.length
         ? windows.map(window => `Codex ${window.window} · ${remainingLabel(window)}`).join('\n')
         : 'Codex quota unavailable.';
-      return voice ? codex + '\n' + voice : codex;
+      return [codex, router, voice].filter(Boolean).join('\n');
     },
     async close() {
-      if (controller.signal.aborted) return Promise.all([check, voiceCheck]);
+      if (controller.signal.aborted) return Promise.all([check, voiceCheck, routerCheck]);
       controller.abort();
       clearInterval(timer);
       status?.('@echo_quota', '');
-      await Promise.all([check, voiceCheck]);
+      await Promise.all([check, voiceCheck, routerCheck]);
     },
   };
 }

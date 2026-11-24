@@ -220,7 +220,7 @@ console.log('Workflow ID: a');
     cwd: f.cwd,
     input,
     encoding: 'utf8',
-    env: { ...process.env, ECHO_DATA_DIR: f.data, PATH: `${bin}:${process.env.PATH}` },
+    env: { ...process.env, ECHO_DATA_DIR: f.data, ECHO_CHAT_PROVIDER: 'codex', PATH: `${bin}:${process.env.PATH}` },
   });
   const result = run('\x01'.repeat(7500) + 'message\nfail\nquota error\n/references-used\n/quit\n');
   assert.equal(result.status, 0, result.stderr);

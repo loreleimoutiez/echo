@@ -52,12 +52,13 @@ When you return to that directory later, ask “What did we decide about storage
 
 ### Use the chat and workspace controls
 
-- Click the tabs in the top tmux bar to switch between Echo, Shell, and Codex. In Echo, click **Workspace** or press **F5** to open the launcher. Pick **Echo**, **Shell**, or **Codex**, then enter a folder or press Enter to use the current one. Shell and Codex tabs keep the main Echo conversation visible in a side panel.
+- Click the tabs in the top tmux bar to switch between Echo, Shell, and Codex. In Echo, click **Workspace** or press **F5** to open the launcher. Pick **Echo** or **Shell**, then enter a folder or press Enter to use the current one. Run `codex` from a shell or use **Ctrl-b Shift-c** for a dedicated Codex tab. Shell and Codex tabs keep the main Echo conversation visible in a side panel.
 - Click **Settings** or press **F6** to view or change your persona, review memories and proposals, and preview, activate, or export lorebooks. See the [customization controls](docs/guide.md#personality-and-lorebooks).
-- In **Settings → Theme**, choose one of five dark or five light palettes, swap its main colors with **Invert colors**, or set a custom accent.
-- The line below the header shows Echo's active profile and available disk space, RAM, and CPU temperature when available. Click the line or choose **System** in **Workspace** for details.
-- Choose **Reset conversations** in the launcher or type `/reset-conversations`. Read the warning, then type exactly `RESET CONVERSATIONS` and press Enter. Escape or **Cancel** keeps your data. The reset clears Echo transcripts, summaries, and conversation metadata across all directories in the current Echo data store. It keeps persona, settings, profile, scoped memories, project vision, reference cards, lorebooks, and native Codex sessions.
-- **F1** or `/help` opens the command list. **Escape** closes it. Use the arrow keys or Page Up and Page Down to scroll without losing your draft.
+- In **Settings → Theme**, choose from 25 color pairs, swap its main colors with **Invert colors**, or set a custom accent.
+- Add a path directly from **Workspace → Favorites → Add folder favorite**. Click **Workspace → Leave Echo** and reopen Echo to return to your live tabs. After a machine restart, Echo reopens the last workspace from disk and resumes Codex chats when their session IDs are available.
+- Click the system summary or open **Workspace → System** to see disk and RAM usage, available CPU and GPU temperatures, and provider quotas.
+- Choose **Settings → Reset conversations** or type `/reset-conversations`. Read the warning, then type exactly `RESET CONVERSATIONS` and press Enter. Escape or **Cancel** keeps your data. The reset clears Echo transcripts, summaries, and conversation metadata across all directories in the current Echo data store. It keeps persona, settings, profile, scoped memories, project vision, reference cards, lorebooks, and native Codex sessions.
+- Scroll the chat with the mouse wheel or **Page Up / Page Down**. Drag to copy a passage or use `/copy` for the latest reply. If a request fails, choose **Retry** or **Edit message**. **F1** opens help.
 - With [voice configured](docs/guide.md#voice-playback), use **F2** to dictate and review, **F4** to dictate and send, or **F3** for a simulated call. Use `/voice` to toggle automatic playback.
 - Press **Ctrl-b**, release it, then press **t** for a shell, **Shift-c** for Codex, **e** for another Echo tab, or **w** to choose a tab. Press **Ctrl-b**, then **comma** to rename the active tab, or right-click a tab and choose **Rename**.
 
@@ -65,7 +66,7 @@ When you return to that directory later, ask “What did we decide about storage
 
 Echo uses Codex by default through its AWF workflow, even when you only have an Echo tab open. That uses the quota of the account signed into Codex.
 
-You can use OpenRouter or another Chat Completions provider for **conversations with Echo**. Set these values in `.env.local` at the root of the Echo checkout, then reopen the Echo tab.
+You can use OpenRouter or another Chat Completions provider for **conversations with Echo**. Set these values in `.env.local` at the root of the Echo checkout, then run `/reload` from Echo if it is already running.
 
 ```dotenv
 ECHO_CHAT_PROVIDER=openai-compatible
@@ -78,9 +79,12 @@ The selected provider receives your message and relevant context. Echo keeps its
 
 ## User guide
 
+- [Workspace, named favorites, and session restoration](docs/guide.md#use-the-workspace)
 - [Memory and project context](docs/guide.md#keep-and-review-memories)
 - [Import a personality or lorebook](docs/guide.md#personality-and-lorebooks)
 - [Set up microphone input, simulated calls, and voice playback](docs/guide.md#voice-playback)
+- [Open, dictate to, and listen to Codex by voice](docs/guide.md#use-codex-by-voice)
+- [Show Echo activity on Discord](docs/guide.md#discord-activity)
 - [Send a reviewed brief to Codex](docs/guide.md#hand-off-a-brief-to-codex)
 - [Ask Echo about a passage from Codex](docs/guide.md#share-context-from-a-codex-tab)
 - [Local storage and data sent to services](docs/guide.md#storage-and-data-sent-to-services)

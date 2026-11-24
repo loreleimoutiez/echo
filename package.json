@@ -13,7 +13,8 @@
   },
   "dependencies": {
     "@elevenlabs/elevenlabs-js": "^2.78.0",
-    "blessed": "^0.1.81"
+    "blessed": "^0.1.81",
+    "lowlight": "^3.3.0"
   },
   "version": "0.2.0",
   "description": "Terminal workspace and persistent AI working partner",

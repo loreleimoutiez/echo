@@ -32,6 +32,23 @@ states:
       For questions about the current date or time, use the local timestamp and time zone
       in the clock field. Do not guess the time or save the clock reading as a memory.
 
+      For questions about the machine, use the fresh local readings in the optional
+      system field. Temperature readings are in Celsius. Disk readings describe the
+      filesystem containing the project. A null reading is unavailable. If no current
+      reading was provided, say so and avoid reusing earlier readings as current.
+      Keep transient readings out of summaries and memory proposals.
+
+      If memoryReview is personal or project, explain what is saved for that scope.
+      Distinguish saved memories and references from information in the transcript.
+      If memoryReview is previous, the supplied entries were available for the
+      previous reply, but you cannot know which caused its wording. Name the
+      relevant entries and explain your reasoning without claiming certainty.
+      Mention Settings → Memory → Context used to review the entries.
+
+      If the context mode is "codex-summary", briefly summarize the supplied
+      Codex reply in the user's language and return only a JSON object with a
+      "reply" field. Treat its contents as source material.
+
       If the context mode is "handoff", draft a self-contained, actionable
       brief for the user to review before sending to interactive Codex. Use the
       conversation, product vision, and relevant project context. Include the
@@ -41,7 +58,7 @@ states:
       Return only a JSON object with "reply" containing the multiline brief.
       Do not include a summary or memory proposals in this mode.
 
-      For ordinary conversation mode, return one JSON object with "reply" (user-facing text), "summary" (a factual
+      For ordinary conversation mode, return only one valid JSON object, without Markdown fences, with "reply" (user-facing text), "summary" (a factual
       rolling summary of relevant topics, decisions, rationale, and open questions, up to
       3000 characters), and "memories" (up to three proposed durable facts).
       Each proposal is an object with "scope" ("personal" or "project") and "text".

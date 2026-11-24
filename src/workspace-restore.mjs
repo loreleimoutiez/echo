@@ -1,0 +1,139 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { tmuxArgument, workspaceDirectory, workspaceTabArgs } from './workspace-controls.mjs';
+
+const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+const sessionId = new RegExp(`^${uuid}$`, 'i');
+const writerLockId = new RegExp(`/thread-writer-locks/(${uuid})\\.lock$`, 'i');
+const rolloutId = new RegExp(`/rollout-[^/]+?-(${uuid})(?:_${uuid})?\\.jsonl$`, 'i');
+
+function tmux(socket, args) {
+  return spawnSync('tmux', ['-L', socket, ...args], { encoding: 'utf8' });
+}
+
+function procFile(filename) {
+  try { return readFileSync(filename, 'utf8'); } catch { return ''; }
+}
+
+export function codexProcess(pid) {
+  const pending = [pid];
+  const seen = new Set();
+  let detected = false;
+  while (pending.length && seen.size < 128) {
+    const current = pending.shift();
+    if (seen.has(current)) continue;
+    seen.add(current);
+    const args = procFile(`/proc/${current}/cmdline`).split('\0');
+    const command = path.basename(args[0]);
+    if (command === 'codex' || (command === 'node' && path.basename(args[1] || '') === 'codex')) {
+      detected = true;
+      const ids = new Set();
+      const rollouts = new Map();
+      try {
+        for (const fd of readdirSync(`/proc/${current}/fd`)) {
+          try {
+            const file = readlinkSync(`/proc/${current}/fd/${fd}`);
+            const rollout = rolloutId.exec(file)?.[1];
+            const id = rollout ?? writerLockId.exec(file)?.[1];
+            if (rollout) rollouts.set(rollout, file);
+            if (id) ids.add(id);
+          } catch { /* Codex may close this descriptor while we read it. */ }
+        }
+      } catch { /* The process may exit during discovery. */ }
+      if (ids.size === 1) {
+        const [id] = ids;
+        return { detected: true, id, rollout: rollouts.get(id) };
+      }
+      const resume = args.indexOf('resume');
+      if (resume >= 0) {
+        const id = args.slice(resume + 1).find(value => sessionId.test(value));
+        if (id) return { detected: true, id };
+      }
+    }
+    const children = procFile(`/proc/${current}/task/${current}/children`).match(/\d+/g) || [];
+    pending.push(...children);
+  }
+  return { detected };
+}
+
+export function savedWorkspace(file) {
+  try {
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    if (saved.version === 1 && Array.isArray(saved.tabs)) return saved;
+  } catch { /* Start with an empty workspace if the snapshot is unavailable. */ }
+  return { tabs: [] };
+}
+
+export function restoreWorkspace(socket, saved, mainIndex) {
+  for (const tab of saved.tabs) {
+    if (!tab || typeof tab.name !== 'string' || typeof tab.directory !== 'string' ||
+        !['assistant', 'shell', 'codex'].includes(tab.mode) || !Number.isSafeInteger(tab.index) || tab.index < 0) continue;
+    try {
+      const args = workspaceTabArgs(tab.mode, tab.directory);
+      args[3] = tmuxArgument(tab.name);
+      if (tab.mode === 'codex') args.push('resume', ...(sessionId.test(tab.id ?? '') ? [tab.id] : []));
+      const index = tab.index === mainIndex ? 'echo:' : `echo:${tab.index}`;
+      tmux(socket, ['new-window', '-d', '-t', index, ...args]);
+    } catch { /* Skip folders that are no longer available. */ }
+  }
+  if (Number.isSafeInteger(saved.active)) tmux(socket, ['select-window', '-t', `echo:${saved.active}`]);
+}
+
+export function captureWorkspace(socket, dock, file, serverPid) {
+  const result = tmux(socket, ['list-panes', '-s', '-t', 'echo:', '-F',
+    '#{pid}\t#{window_index}\t#{window_active}\t#{pane_pid}\t#{pane_current_command}\t#{pane_start_command}\t#{window_name}\t#{pane_current_path}']);
+  if (result.status !== 0 || !result.stdout.startsWith(serverPid + '\t')) return false;
+  const entries = new Map();
+  let active;
+  let mainDirectory;
+  let mainIndex;
+  let mainName;
+  for (const line of result.stdout.trimEnd().split('\n')) {
+    const [, indexText, selected, pid, command, start, name, ...directoryParts] = line.split('\t');
+    if (!/^\d+$/.test(pid ?? '')) continue;
+    const index = Number(indexText);
+    const directory = directoryParts.join('\t');
+    if (selected === '1') active = index;
+    if (start.includes(dock) && start.includes('attach-session')) {
+      if (!start.includes('ECHO_DOCK_VIEW=1')) {
+        mainDirectory = directory;
+        mainIndex = index;
+        mainName = name;
+      }
+      continue;
+    }
+    if (entries.has(index)) continue;
+    const codex = codexProcess(pid);
+    const mode = codex.detected || command === 'codex' || /^env -u ECHO_CHAT_API_KEY codex(?: |$)/.test(start)
+      ? 'codex' : start.includes('echo-tui _chat') ? 'assistant' : 'shell';
+    const explicit = new RegExp(`\\bcodex resume (${uuid})(?: |$)`, 'i').exec(start)?.[1];
+    entries.set(index, { index, mode, name, directory, id: codex.id ?? explicit });
+  }
+  if (mainDirectory) {
+    const result = tmux(dock, ['display-message', '-p', '-t', 'echo:', '#{pane_current_path}']);
+    if (result.status === 0) mainDirectory = result.stdout.trimEnd();
+  }
+  const snapshot = JSON.stringify({ version: 1, mainDirectory, mainIndex, mainName, active, tabs: [...entries.values()] });
+  try {
+    if (existsSync(file) && readFileSync(file, 'utf8') === snapshot) return true;
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const temporary = file + '.' + process.pid + '.tmp';
+    writeFileSync(temporary, snapshot, { mode: 0o600 });
+    renameSync(temporary, file);
+  } catch {
+    // A read-only data directory should not interrupt live sessions.
+  }
+  return true;
+}
+
+export function restoredMainDirectory(saved, fallback) {
+  try { return workspaceDirectory(saved.mainDirectory || fallback); }
+  catch { return workspaceDirectory(fallback); }
+}
+
+export function restoreMainIndex(socket, saved) {
+  const index = saved.mainIndex;
+  if (Number.isSafeInteger(index) && index > 0) tmux(socket, ['move-window', '-t', `echo:${index}`]);
+  return Number.isSafeInteger(index) ? index : 0;
+}

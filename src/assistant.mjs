@@ -13,9 +13,13 @@ import { createWorkspaceChatUI } from './workspace-chat-ui.mjs';
 import { createWorkspaceVoice } from './workspace-voice.mjs';
 import { systemDetails, systemInfo, systemSummary } from './system-info.mjs';
 import { isAccent, savedTheme, themes, tmuxThemeCommands } from './theme.mjs';
-import { confirmConversationReset, resetWarning, resetInstruction, workspaceTabArgs } from './workspace-controls.mjs';
+import { confirmConversationReset, maxVoiceVolume, parseVoiceVolume, resetWarning, resetInstruction, tmuxArgument, workspaceDirectory, workspaceTabArgs } from './workspace-controls.mjs';
+import { codexComposerReady, createCodexVoice, lastCodexReply } from './codex-voice.mjs';
+import { codexProcess } from './workspace-restore.mjs';
 import { prepareWatchSummary, readWatchSummary } from './watch-summary.mjs';
 import { Audio } from './audio.mjs';
+import { isOpenRouter, readOpenRouterQuota } from './openrouter-quota.mjs';
+import { createDiscordActivity, validDiscordId } from './discord-activity.mjs';
 import { createPresence } from './presence.mjs';
 import { DEFAULT_IDENTITY, DEFAULT_PROFILE, DEFAULT_VOICE_ID, Store } from './store.mjs';
 
@@ -26,6 +30,7 @@ const printPlain = (text = '') => console.log(String(text).replace(controls, '')
 const commands = `/help                  Show chat and workspace shortcuts
 /history               Show recent messages for this project
 /clear                 Clear the visible chat while keeping its history
+/reload                Reload Echo and keep Shell and Codex tabs open
 /settings              Open Echo customization
 /identity [text]       View or set Echo's working style
 /profile [text]        View or set your goals and collaboration preferences
@@ -45,11 +50,15 @@ ${customizationHelp}
 /capture <index>       Attach a tab's recent output to your next turn
 /watch                 Share a summary or excerpt from a Codex tab
 ${handoffHelp}
+/retry                 Retry the latest failed message
+/copy                  Copy the last Echo reply
+/discord [off|work|lofi] Set Discord activity
+/volume [0-${maxVoiceVolume}]        View or set Echo's voice volume
 /speak                 Play the last Echo reply using ElevenLabs
 /voice                 Toggle automatic voice playback
 /welcome-voice         Toggle the prerecorded startup greeting
 /welcome-generate      Generate and save the ElevenLabs startup greeting
-/quota                 Refresh Codex and ElevenLabs usage
+/quota                 Refresh provider usage
 /quit                  Close this chat tab
 /reset-conversations   Clear all Echo conversations after confirmation
 /system                Show disk, memory, and available temperatures
@@ -67,6 +76,8 @@ const voiceHelp = `
 /call                  Start or stop simulated call mode (F3)
 F2 ends the current spoken turn during a call.
 Escape or Ctrl-C cancels voice activity. Enter sends an edited transcript.
+In a call, ask Echo to open Codex in a saved folder, dictate to that tab,
+or read the latest Codex reply. Confirm spoken messages before sending.
 `;
 
 function findCodex() {
@@ -120,7 +131,7 @@ function replyFailure(stderr, stdout, storage, compatible) {
   if (/rate.limit|insufficient.quota|usage limit|429 too many requests/i.test(diagnostic)) {
     return `${provider} reported a usage limit. Check your quota and retry when it resets.`;
   }
-  if (/unauthorized|not logged in|not authenticated|invalid.api.key|authentication failed|status(?: code)?[: ]+401\b/i.test(diagnostic)) {
+  if (/unauthorized|not logged in|not authenticated|invalid.api.key|authentication failed|(?:HTTP|status(?: code)?[: ]+)\s*401\b/i.test(diagnostic)) {
     return compatible ? 'The chat provider rejected authentication. Check its API key.'
       : 'Codex rejected authentication. Run codex login, then retry.';
   }
@@ -130,8 +141,30 @@ function replyFailure(stderr, stdout, storage, compatible) {
   if (/connection (?:refused|reset)|failed to connect|network error|stream disconnected|ECONNREFUSED|ECONNRESET/i.test(diagnostic)) {
     return `${provider} reported a connection problem. Check the connection and try again.`;
   }
-  if (compatible) return 'AWF compatible chat failed. Check the endpoint, model, and credentials.';
+  if (compatible && /(?:HTTP|status(?: code)?[: ]+)\s*402\b/i.test(diagnostic)) {
+    return 'The chat provider rejected the request for insufficient credits. Check its balance.';
+  }
+  if (compatible && /model.not.found|model (?:is )?(?:unavailable|not supported|does not exist)|no endpoints found for/i.test(diagnostic)) {
+    return 'The configured chat model is unavailable. Check the model name or try again later.';
+  }
+  if (compatible && /(?:HTTP|status(?: code)?[: ]+)\s*5\d\d\b/i.test(diagnostic)) {
+    return 'The chat provider reported a server error. Try again in a moment.';
+  }
+  if (compatible) return 'AWF compatible chat failed before Echo received a reply. The provider did not report a specific cause.';
   return 'The AWF workflow failed before Echo received a reply. Try again, or check whether Codex can reply in a Codex tab.';
+}
+
+function compatibleReply(step) {
+  if (step?.JSON) return step.JSON;
+  const output = typeof step?.Output === 'string' ? step.Output.trim() : '';
+  if (!output) return undefined;
+  const body = output.match(/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/i)?.[1] ?? output;
+  try {
+    return JSON.parse(body);
+  } catch {
+    if (body.trimStart().startsWith('{')) throw Error('The chat model returned incomplete or invalid JSON. Try again.');
+    return { reply: output };
+  }
 }
 
 async function ask(request, cwd, signal, compatible, key) {
@@ -148,7 +181,8 @@ async function ask(request, cwd, signal, compatible, key) {
       const template = readFileSync(workflowPath, 'utf8');
       // JSON flow mappings are valid YAML and quote both option values.
       const generated = template.replace(/^    provider: codex$/m, () =>
-        '    provider: openai_compatible\n    options: ' + JSON.stringify(compatible));
+        '    provider: openai_compatible\n    options: ' + JSON.stringify(compatible))
+        .replace(/^    output_format: json$/m, '    output_format: text');
       if (generated === template) throw Error('The Echo workflow is missing its provider declaration.');
       writeFileSync(workflow, generated, { mode: 0o600 });
       env.OPENAI_API_KEY = key;
@@ -179,11 +213,11 @@ async function ask(request, cwd, signal, compatible, key) {
       if (compatible) throw Error('AWF did not return a readable chat result.');
       throw error;
     }
-    const response = state.States?.reply?.JSON;
+    if (state.Status !== 'completed') throw Error(replyFailure(result.stderr, result.stdout, storage, compatible));
+    const response = compatible ? compatibleReply(state.States?.reply) : state.States?.reply?.JSON;
     if (compatible && key && JSON.stringify(response)?.includes(JSON.stringify(key).slice(1, -1))) {
       throw Error('The compatible provider returned an unsafe reply.');
     }
-    if (state.Status !== 'completed') throw Error(replyFailure(result.stderr, result.stdout, storage, compatible));
     if (typeof response?.reply !== 'string' || !response.reply.trim()) {
       throw Error('AWF returned no usable Echo reply.');
     }
@@ -207,6 +241,8 @@ export async function chat({ welcome = false } = {}) {
   }
   const provider = process.env.ECHO_CHAT_PROVIDER ?? 'codex';
   const key = process.env.ECHO_CHAT_API_KEY?.trim() ?? '';
+  const managementKey = process.env.ECHO_OPENROUTER_MANAGEMENT_KEY?.trim();
+  delete process.env.ECHO_OPENROUTER_MANAGEMENT_KEY;
   delete process.env.ECHO_CHAT_API_KEY;
   const cwd = process.cwd();
   const store = new Store(process.env.ECHO_DATA_DIR || path.join(root, '.data'));
@@ -223,6 +259,7 @@ export async function chat({ welcome = false } = {}) {
   const messages = store.getMessages(id);
   let lastReply = messages.findLast(row => row.role === 'assistant')?.text;
   let capture;
+  let failedTurn;
   const watchSummaries = new Map();
   let turn;
   const interactive = process.stdin.isTTY && process.stdout.isTTY && process.env.TERM !== 'dumb';
@@ -246,9 +283,12 @@ export async function chat({ welcome = false } = {}) {
     if (ui) ui.playback(active);
   } });
   const presence = createPresence({
-    autoQuota: provider === 'codex',
+    autoQuota: true,
     voiceEnabled: customVoiceConfigured,
     readVoice: signal => audio.remainingQuota(signal),
+    readRouter: isOpenRouter(provider, process.env.ECHO_CHAT_BASE_URL)
+      ? signal => readOpenRouterQuota({ key, managementKey, signal })
+      : undefined,
   });
   const welcomeJobs = new Map();
   function customVoiceConfigured() {
@@ -276,14 +316,45 @@ export async function chat({ welcome = false } = {}) {
     });
   }
 
+  const voiceCodex = process.env.ECHO_TMUX_SOCKET ? createCodexVoice({
+    cwd,
+    tabs: () => workspaceTabs().filter(tab => tab.codex),
+    favorites: favoritePaths,
+    open: directory => tmux(['new-window', '-P', '-F', '#{window_id}', '-t', 'echo:',
+      ...workspaceTabArgs('codex', directory, cwd)]).trim(),
+    send: (tab, message) => {
+      const screen = tmux(['capture-pane', '-p', '-e', '-t', tab.pane]);
+      const cursor = tmux(['display-message', '-p', '-t', tab.pane, '#{pane_in_mode} #{cursor_y}']).trim();
+      const row = /^0 (\d+)$/.exec(cursor)?.[1];
+      if (row === undefined || !codexComposerReady(screen, Number(row))) return false;
+      const buffer = `echo-voice-${createHash('sha256').update(tab.pane + String(Date.now())).digest('hex').slice(0, 12)}`;
+      tmux(['set-buffer', '-b', buffer, '--', tmuxArgument(message.replace(controls, '')),
+        ';', 'paste-buffer', '-p', '-d', '-b', buffer, '-t', tab.pane, ';', 'send-keys', '-t', tab.pane, 'Enter']);
+      return true;
+    },
+    read: tab => lastCodexReply(tab.rollout),
+    summarize: async (reply, line, signal) => {
+      const compatible = compatibleOptions(provider, key);
+      const context = contextFor(store, store.getSession(id), line, reply.slice(0, 12000).toWellFormed());
+      context.workspaceAccess = !compatible;
+      context.mode = 'codex-summary';
+      return (await ask(serializeContext(context), cwd, signal, compatible, key)).reply;
+    },
+  }) : undefined;
+
   const voice = interactive ? createWorkspaceVoice({
     audio,
     status: value => ui.voiceStatus(value),
     insert: value => ui.insertTranscript(value),
-    submit: (line, signal) => {
+    submit: async (line, signal) => {
       syncConversations();
-      return submit(line, signal);
+      const spoken = await voiceCodex?.handle(line, signal);
+      if (spoken === undefined) return submitWithRecovery({ text: line, hasTranscript: true }, signal);
+      ui.append(line, 'user');
+      ui.append(spoken, 'assistant');
+      return spoken;
     },
+    onCancel: () => voiceCodex?.cancel(),
     autoVoice: () => store.get('autoVoice') === 'true',
     report: error => print(error),
   }) : undefined;
@@ -301,9 +372,63 @@ export async function chat({ welcome = false } = {}) {
     }
   }
   if (interactive) syncTheme();
+  function copyText(value) {
+    tmux(['set-buffer', '-w', '--', tmuxArgument(value.replace(controls, ''))]);
+  }
+
   const ui = interactive ? createWorkspaceChatUI({
     cwd, messages, commands: commands + '\n' + voiceHelp, interrupt, shutdown, voice,
+    copyText: process.env.ECHO_TMUX_SOCKET ? copyText : undefined,
+    favoriteSessions,
+    saveSessionFavorite: (tab, session) => {
+      const directory = workspaceDirectory(tab.directory, cwd);
+      const mode = tabMode(tab);
+      const id = session;
+      if (mode === 'codex' && id && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) {
+        throw Error('Enter a Codex session UUID, or leave the field empty for the resume picker.');
+      }
+      const favorite = { mode, directory, name: tab.name, ...(mode === 'codex' && id ? { id } : {}) };
+      store.transaction(() => {
+        const items = favoriteSessions();
+        if (!items.some(item => sameFavorite(item, favorite))) items.push(favorite);
+        store.set('workspaceSessions', JSON.stringify(items));
+      });
+    },
+    removeSessionFavorite: favorite => store.transaction(() => {
+      store.set('workspaceSessions', JSON.stringify(favoriteSessions().filter(item => !sameFavorite(item, favorite))));
+    }),
+    openSessionFavorite,
+    workspacePresets,
+    saveWorkspacePreset: name => {
+      if (name.length > 80) throw Error('Use a name of up to 80 characters.');
+      const tabs = workspaceTabs().map(tab => ({
+        mode: tabMode(tab), directory: tab.directory, name: tab.name, id: tab.session,
+      })).filter(tab => tab.directory);
+      if (!tabs.length) throw Error('There are no tabs to save.');
+      store.transaction(() => {
+        const presets = workspacePresets();
+        if (presets.some(preset => preset.name === name)) throw Error('A saved workspace already has this name.');
+        presets.push({ name, tabs });
+        store.set('workspacePresets', JSON.stringify(presets));
+      });
+    },
+    removeWorkspacePreset: name => store.transaction(() => {
+      store.set('workspacePresets', JSON.stringify(workspacePresets().filter(preset => preset.name !== name)));
+    }),
+    favoritePaths,
+    toggleFavorite: (value, addOnly = false) => store.transaction(() => {
+      const favorites = favoritePaths();
+      const directory = favorites.includes(value) ? value : workspaceDirectory(value, cwd);
+      const index = favorites.indexOf(directory);
+      if (index < 0) favorites.unshift(directory);
+      else if (!addOnly) favorites.splice(index, 1);
+      store.set('workspaceFavorites', JSON.stringify(favorites));
+      return index < 0;
+    }),
     workspaceTabs,
+    leaveWorkspace: process.env.ECHO_TMUX_SOCKET
+      ? () => tmux(['detach-client', '-s', 'echo'])
+      : undefined,
     tabAction: (action, id) => {
       if (!/^@\d+$/.test(id)) throw Error('Invalid workspace tab.');
       tmux([action === 'switch' ? 'select-window' : 'kill-window', '-t', id]);
@@ -315,7 +440,8 @@ export async function chat({ welcome = false } = {}) {
     overview: () => {
       const info = systemInfo(cwd);
       return { info, profile: store.get('workspacePersonaName') || (store.get('workspacePersona') ? 'Custom' : 'Default'),
-        summary: systemSummary(info), details: systemDetails(info) };
+        summary: systemSummary(info), compact: systemSummary(info, true), details: systemDetails(info),
+        quotas: presence.snapshot() };
     },
     memories: visibleMemories,
     contextUsed: lastContext,
@@ -331,11 +457,19 @@ export async function chat({ welcome = false } = {}) {
     watchPrepare: pane => {
       if (!codexTabs().some(tab => tab.pane === pane)) throw Error('This Codex pane has closed.');
       const request = prepareWatchSummary();
+      watchSummaries.set(pane, request);
+    },
+    watchPaste: pane => {
+      const request = watchSummaries.get(pane);
+      if (!request || !codexTabs().some(tab => tab.pane === pane)) throw Error('This Codex pane has closed.');
+      if (request.pasted) throw Error('This request was already pasted.');
       const window = tmux(['display-message', '-p', '-t', pane, '#{window_id}']).trim();
       if (!/^@\d+$/.test(window)) throw Error('This Codex tab has closed.');
-      tmux(['set-buffer', '--', request.prompt, ';', 'select-window', '-t', window,
-        ';', 'select-pane', '-t', pane]);
-      watchSummaries.set(pane, request);
+      const buffer = request.start;
+      tmux(['set-buffer', '-b', buffer, '--', request.prompt,
+        ';', 'paste-buffer', '-p', '-d', '-b', buffer, '-t', pane,
+        ';', 'select-window', '-t', window, ';', 'select-pane', '-t', pane]);
+      request.pasted = true;
     },
     watchSummary: pane => {
       const request = watchSummaries.get(pane);
@@ -385,7 +519,7 @@ export async function chat({ welcome = false } = {}) {
     turn?.abort();
     voice?.cancel();
     audio.stopPlayback();
-    lastReply = capture = undefined;
+    lastReply = capture = failedTurn = undefined;
     watchSummaries.clear();
     handoff.discard();
     store.session(id, 'Echo', cwd);
@@ -404,18 +538,57 @@ export async function chat({ welcome = false } = {}) {
     return [...store.memories(cwd), ...store.memories(cwd, { pending: true })];
   }
 
+  function favoriteSessions() {
+    return JSON.parse(store.get('workspaceSessions') || '[]');
+  }
+
+  function workspacePresets() {
+    return JSON.parse(store.get('workspacePresets') || '[]');
+  }
+
+  function tabMode(tab) {
+    return tab.codex ? 'codex' : tab.mirror || tab.echo ? 'assistant' : 'shell';
+  }
+
+  function openSessionFavorite(favorite, paired = new Set()) {
+    const directory = workspaceDirectory(favorite.directory, cwd);
+    const existing = workspaceTabs().find(tab => !paired.has(tab.id) && tabMode(tab) === favorite.mode
+      && tab.directory === directory && (favorite.mode === 'codex'
+        ? Boolean(favorite.id && tab.session === favorite.id) : tab.name === favorite.name));
+    if (existing) {
+      paired.add(existing.id);
+      tmux(['select-window', '-t', existing.id]);
+      return;
+    }
+    const args = workspaceTabArgs(favorite.mode, directory);
+    args[3] = tmuxArgument(favorite.name);
+    if (favorite.mode === 'codex') args.push('resume', ...(favorite.id ? [favorite.id] : []));
+    const opened = tmux(['new-window', '-P', '-F', '#{window_id}', '-t', 'echo:', ...args]).trim();
+    if (opened) paired.add(opened);
+  }
+
+  function sameFavorite(a, b) {
+    return a.mode === b.mode && a.directory === b.directory && a.id === b.id;
+  }
+
+  function favoritePaths() {
+    return JSON.parse(store.get('workspaceFavorites') || '[]');
+  }
+
   function workspaceTabs() {
     const panes = tmux(['list-panes', '-s', '-t', 'echo:', '-F',
-      '#{window_id}\t#{window_index}\t#{window_active}\t#{pane_id}\t#{pane_current_command}\t#{pane_start_command}\t#{window_name}\t#{pane_current_path}']);
+      '#{window_id}\t#{window_index}\t#{window_active}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_start_command}\t#{window_name}\t#{pane_current_path}']);
     const tabs = new Map();
     for (const line of panes.trimEnd().split('\n')) {
-      const [id, index, active, pane, command, start, name, ...directory] = line.split('\t');
+      const [id, index, active, pane, pid, command, start, name, ...directory] = line.split('\t');
       if (!/^@\d+$/.test(id)) continue;
       const mirror = Boolean(process.env.ECHO_DOCK_SOCKET && start.includes(process.env.ECHO_DOCK_SOCKET));
-      const codex = command === 'codex' || /^env -u ECHO_CHAT_API_KEY (?:[^ ]*\/)?codex(?: |$)/.test(start);
+      const native = !mirror && /^\d+$/.test(pid) ? codexProcess(pid) : {};
+      const codex = native.detected || command === 'codex' || /^env -u ECHO_CHAT_API_KEY (?:[^ ]*\/)?codex(?: |$)/.test(start);
       if (!tabs.has(id) || codex || (tabs.get(id).mirror && !mirror)) {
         tabs.set(id, { id, index, active: active === '1', pane, name, directory: directory.join('\t'),
-          codex, mirror });
+          codex, mirror, echo: start.includes('echo-tui _chat'),
+          rollout: native.rollout, session: native.id || start.match(/\bcodex resume ([a-f0-9-]{36})(?: |$)/i)?.[1] });
       }
     }
     return [...tabs.values()];
@@ -470,6 +643,25 @@ export async function chat({ welcome = false } = {}) {
         print(`Theme: ${savedTheme(key => store.get(key)).name}`);
         break;
       }
+      case 'discord':
+        if (value) {
+          if (!['off', 'work', 'lofi'].includes(value)) throw Error('Choose off, work, or lofi.');
+          if (value !== 'off' && !validDiscordId(process.env.ECHO_DISCORD_APPLICATION_ID)) {
+            throw Error('Set ECHO_DISCORD_APPLICATION_ID in .env.local and reload Echo first.');
+          }
+          store.set('discordActivity', value);
+          discord?.refresh();
+        }
+        print(`Discord activity: ${store.get('discordActivity') || 'off'}.`);
+        break;
+      case 'volume':
+        if (value) {
+          const percent = parseVoiceVolume(value);
+          if (percent === undefined) throw Error(`Enter a volume from 0 to ${maxVoiceVolume}.`);
+          store.set('voiceVolume', String(percent));
+        }
+        print(`Echo voice volume: ${audio.playbackVolume()}%.`);
+        break;
       case 'welcome-voice': {
         const enabled = store.get('welcomeVoice') === 'false';
         store.set('welcomeVoice', enabled);
@@ -540,6 +732,17 @@ export async function chat({ welcome = false } = {}) {
         break;
       case 'quota': print(await presence.quota()); break;
       case 'system': print(systemDetails(systemInfo(cwd))); break;
+      case 'reload': {
+        const pane = process.env.TMUX_PANE;
+        const socketPath = process.env.TMUX?.split(',')[0];
+        if (!ui || !socketPath || !/^%\d+$/.test(pane ?? '')) throw Error('Open fullscreen Echo in tmux to reload.');
+        if (voice?.active || audio.controller || welcomeJobs.size) throw Error('Finish or stop the current audio activity before reloading.');
+        tmux(['source-file', path.join(root, 'workspace.tmux.conf')]);
+        const result = spawnSync('tmux', ['-S', socketPath, 'respawn-pane', '-k', '-t', pane, 'echo-tui', '_chat'],
+          { encoding: 'utf8' });
+        if (result.status !== 0) throw Error(result.stderr?.trim() || 'Echo could not reload.');
+        return false;
+      }
       case 'clear':
         if (ui) ui.clearDisplay();
         else if (process.stdout.isTTY) process.stdout.write('\x1b[2J\x1b[H');
@@ -594,6 +797,11 @@ export async function chat({ welcome = false } = {}) {
         capture = { text: tmux(['capture-pane', '-p', '-t', target, '-S', '-80']).trim().slice(-6000) };
         print('Terminal output attached to the next message.');
         break;
+      case 'copy':
+        if (!lastReply) throw Error('There is no reply to copy.');
+        copyText(lastReply);
+        print('Reply copied to the tmux buffer.');
+        break;
       case 'speak':
         if (!lastReply) throw Error('There is no reply to play.');
         await audio.speak(lastReply, { languageCode: null });
@@ -610,14 +818,13 @@ export async function chat({ welcome = false } = {}) {
     return true;
   }
 
-  async function submit(line, signal) {
+  async function submit(line, signal, { retry, attached }) {
     signal.throwIfAborted();
     const started = generation;
-    ui?.append(line, 'user');
+    if (!retry) ui?.append(line, 'user');
     if (line.length > 16000) throw Error('Messages may contain up to 16,000 characters.');
     const session = store.getSession(id);
     const compatible = compatibleOptions(provider, key);
-    const attached = capture;
     const context = contextFor(store, session, line, attached?.text);
     if (compatible) context.workspaceAccess = false;
     const request = serializeContext(context);
@@ -653,6 +860,25 @@ export async function chat({ welcome = false } = {}) {
     return lastReply;
   }
 
+  async function submitWithRecovery(entry, signal, retry = false) {
+    const previous = failedTurn;
+    const started = generation;
+    const queued = retry ? previous : { ...entry, attached: capture };
+    if (!queued) throw Error('There is no failed message to retry.');
+    failedTurn = undefined;
+    ui?.recoverTurn(undefined);
+    try {
+      return await submit(queued.text, signal, { retry, attached: queued.attached });
+    } catch (error) {
+      if (!signal.aborted && store.conversationGeneration() === started && queued.text.length <= 16000) {
+        failedTurn = queued;
+        ui?.recoverTurn(queued);
+        if (!ui) print('Use /retry to send the message again.');
+      }
+      throw error;
+    }
+  }
+
   if (!ui) {
     print(`Echo · ${cwd}`);
     print('Start a conversation or type /help. Ctrl-b opens workspace shortcuts.');
@@ -662,6 +888,35 @@ export async function chat({ welcome = false } = {}) {
     syncConversations();
     refreshTheme();
   }, 250);
+  const dockSocket = process.env.ECHO_DOCK_SOCKET;
+  const sharedDock = ui && dockSocket && path.basename(process.env.TMUX?.split(',')[0] || '') === dockSocket;
+  const discord = sharedDock ? createDiscordActivity({
+    applicationId: process.env.ECHO_DISCORD_APPLICATION_ID,
+    mode: () => store.get('discordActivity'),
+    visible: () => {
+      try { return Boolean(tmux(['list-clients', '-t', 'echo:', '-F', '#{client_name}']).trim()); }
+      catch { return false; }
+    },
+  }) : undefined;
+  const favoritePoll = sharedDock &&
+    setInterval(() => {
+      if (ui.suspended) return;
+      try {
+        const request = tmux(['show-options', '-qv', '-t', 'echo', '@echo_favorite_request']).trim();
+        const match = /^(folder|session):(@\d+)$/.exec(request);
+        if (!match) return;
+        tmux(['set-option', '-u', '-t', 'echo', '@echo_favorite_request']);
+        const tab = workspaceTabs().find(item => item.id === match[2]);
+        if (!tab) return;
+        const views = tmux(['list-panes', '-s', '-t', 'echo:', '-F', '#{window_id} #{pane_id} #{pane_start_command}'])
+          .split('\n').filter(line => line.includes(dockSocket) && line.includes('attach-session'));
+        const view = views.find(line => line.startsWith(tab.id + ' ')) ?? views[0];
+        if (!view) return;
+        const [window, pane] = view.split(' ', 2);
+        tmux(['select-window', '-t', window, ';', 'select-pane', '-t', pane]);
+        ui.showFavoriteDialog(tab, match[1]);
+      } catch { /* The tab or workspace may have closed. */ }
+    }, 750).unref();
   const overviewPoll = ui && setInterval(() => ui.refreshOverview(), 15000);
   input.prompt();
   if (ui && welcome && store.get('welcomeVoice') !== 'false') {
@@ -683,6 +938,7 @@ export async function chat({ welcome = false } = {}) {
     for await (const raw of input) {
       const started = generation;
       const line = (ui ? raw.text : raw).trim();
+      const retry = Boolean(raw.retry || (!raw.hasTranscript && line === '/retry'));
       try {
         if (syncConversations() && ui) {
           input.prompt();
@@ -695,13 +951,13 @@ export async function chat({ welcome = false } = {}) {
           print(resetWarning);
           print(resetInstruction);
           confirmingReset = true;
-        } else if (!raw.hasTranscript && !line.includes('\n') && line.startsWith('/')) {
+        } else if (!retry && !raw.hasTranscript && !line.includes('\n') && line.startsWith('/')) {
           if (!await command(line)) break;
-        } else if (line) {
+        } else if (line || retry) {
           turn = new AbortController();
           if (ui) ui.status('Thinking…');
           else print('Echo is thinking…');
-          await submit(line, turn.signal);
+          await submitWithRecovery({ text: line, hasTranscript: raw.hasTranscript }, turn.signal, retry);
           turn = undefined;
           if (store.get('autoVoice') === 'true') await audio.speak(lastReply, { languageCode: null });
         }
@@ -715,7 +971,9 @@ export async function chat({ welcome = false } = {}) {
     }
   } finally {
     clearInterval(resetPoll);
+    clearInterval(favoritePoll);
     clearInterval(overviewPoll);
+    discord?.close();
     if (!ui) input.off('close', shutdown);
     input.close();
     try {

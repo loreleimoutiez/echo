@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {ElevenLabsClient} from '@elevenlabs/elevenlabs-js';
+import { parseVoiceVolume } from './workspace-controls.mjs';
 export function available(command){return spawnSync('which',[command],{stdio:'ignore'}).status===0;}
 export function audioDoctor(){return {micro:available('ffmpeg'),player:available('ffplay'),key:!!process.env.ELEVENLABS_API_KEY};}
 function processDone(child){return new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});}
@@ -204,9 +205,18 @@ export class Audio {
       await this.playFile(file, generation);
     }catch(e){if(generation===this.generation)throw e;}finally{if(generation===this.generation){this.controller=null;this.playing=null;this.setPlaybackActive(false);}if(directory)await rm(directory,{recursive:true,force:true});}
   }
+  playbackVolume() {
+    return parseVoiceVolume(this.store.get('voiceVolume')) ?? 100;
+  }
+
   async playFile(file, generation) {
     const indicator = Boolean(this.onPlayback);
-    const child = spawn('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'error', ...(indicator ? ['-stats'] : []), file], {
+    const volume = this.playbackVolume();
+    const gain = volume > 100 ? ['-af', `volume=${volume / 100},alimiter=limit=0.95:level=false:latency=true`] : [];
+    const child = spawn('ffplay', [
+      '-nodisp', '-autoexit', '-volume', String(Math.min(volume, 100)), ...gain,
+      '-loglevel', 'error', ...(indicator ? ['-stats'] : []), file,
+    ], {
       stdio: indicator ? ['ignore', 'ignore', 'pipe'] : 'ignore',
     });
     this.playing = child;

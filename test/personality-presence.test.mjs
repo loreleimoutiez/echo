@@ -156,6 +156,7 @@ test('quota checks coalesce, show the closest window, and clear on close', async
   ]);
   assert.deepEqual(await Promise.all([first, second]), Array(2).fill('Codex secondary · 7d 5% left\nCodex primary · 5h 80% left'));
   assert.deepEqual(updates.at(-1), ['@echo_quota', 'Codex 7d 5% left']);
+  assert.deepEqual(presence.snapshot(), ['Codex 7d 5% left']);
   const unavailable = presence.quota();
   await Promise.resolve();
   finish([]);
@@ -171,6 +172,10 @@ test('quota checks coalesce, show the closest window, and clear on close', async
 test('playback starts at the ffplay audio clock and clears on exit, failure, or cancellation', async t => {
   const file = fixture(t);
   const ffplay = file('ffplay', `#!/usr/bin/env node
+const boost = process.env.ECHO_TEST_BOOST === 'true';
+if (process.argv[process.argv.indexOf('-volume') + 1] !== (boost ? '100' : '37')) process.exit(2);
+const filter = process.argv.indexOf('-af');
+if (boost ? filter < 0 || !process.argv[filter + 1].startsWith('volume=2,alimiter=') : filter >= 0) process.exit(2);
 process.stderr.write(' nan M-A: nan\\r');
 setTimeout(() => {
   if (process.env.ECHO_TEST_PLAY === 'startup-failure') process.exit(1);
@@ -183,10 +188,12 @@ setTimeout(() => {
   t.after(() => {
     process.env.PATH = previousPath;
     delete process.env.ECHO_TEST_PLAY;
+    delete process.env.ECHO_TEST_BOOST;
   });
   const playback = [];
   const events = new EventEmitter();
-  const audio = new Audio({ get: () => 'test' }, { onPlayback(active) {
+  let volume = '37';
+  const audio = new Audio({ get: key => key === 'voiceVolume' ? volume : 'test' }, { onPlayback(active) {
     playback.push(active);
     events.emit('playback', active);
   } });
@@ -201,6 +208,13 @@ setTimeout(() => {
   assert.equal((await frame)[0], true);
   await speaking;
   assert.deepEqual(playback, [true, false]);
+
+  volume = '200';
+  process.env.ECHO_TEST_BOOST = 'true';
+  await audio.welcome(ffplay);
+  assert.deepEqual(playback.slice(-2), [true, false]);
+  delete process.env.ECHO_TEST_BOOST;
+  volume = '37';
 
   audio.client = () => ({ textToSpeech: { convert: async () => new Uint8Array([1]) } });
   process.env.ECHO_TEST_PLAY = 'startup-failure';
