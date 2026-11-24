@@ -27,7 +27,10 @@ export function customizationCommands(store, cwd, sessionId, output) {
     store.transaction(() => {
       store.set('workspacePersona', instructions);
       store.set('workspacePersonaName', name);
-      if (voice !== undefined) store.set('voiceId', voice);
+      if (voice !== undefined) {
+        store.set('voiceId', voice);
+        store.set('voiceConfigured', true);
+      }
     });
   }
 
@@ -68,7 +71,13 @@ export function customizationCommands(store, cwd, sessionId, output) {
         print('Personality exported.');
         break;
       case 'voice-id':
-        if (value) store.set('voiceId', voiceId(value));
+        if (value) {
+          const selected = voiceId(value);
+          store.transaction(() => {
+            store.set('voiceId', selected);
+            store.set('voiceConfigured', true);
+          });
+        }
         print(`Saved voice ID: ${store.get('voiceId')}`);
         if (process.env.ELEVENLABS_VOICE_ID) print(`Environment voice ID in use: ${process.env.ELEVENLABS_VOICE_ID}`);
         break;

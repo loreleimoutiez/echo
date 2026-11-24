@@ -1,8 +1,9 @@
 import {spawn,spawnSync} from 'node:child_process';
-import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,writeFile,rm,rename} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import {ElevenLabsClient} from '@elevenlabs/elevenlabs-js';
 export function available(command){return spawnSync('which',[command],{stdio:'ignore'}).status===0;}
 export function audioDoctor(){return {micro:available('ffmpeg'),player:available('ffplay'),key:!!process.env.ELEVENLABS_API_KEY};}
@@ -144,6 +145,51 @@ export class Audio {
     }
   }
 
+  async remainingQuota(signal) {
+    if (!process.env.ELEVENLABS_API_KEY || signal.aborted) return null;
+    const { characterCount, characterLimit } = await this.client().user.subscription.get({
+      abortSignal: signal, timeoutInSeconds: 4, maxRetries: 0,
+    });
+    if (!Number.isFinite(characterCount) || characterCount < 0 ||
+        !Number.isFinite(characterLimit) || characterLimit <= 0) return null;
+    return 100 * Math.max(0, (characterLimit - characterCount) / characterLimit);
+  }
+
+  voice() {
+    return {
+      id: process.env.ELEVENLABS_VOICE_ID || this.store.get('voiceId'),
+      model: this.store.get('voiceModel'),
+    };
+  }
+
+  welcomePath(voice) {
+    const hash = createHash('sha256').update(JSON.stringify(voice)).digest('hex').slice(0, 24);
+    return path.join(this.store.directory, `welcome-${hash}.mp3`);
+  }
+
+  async synthesize(text, languageCode, signal, voice = this.voice()) {
+    const audio = await this.client().textToSpeech.convert(voice.id, {
+      text, modelId: voice.model, languageCode: languageCode ?? undefined, outputFormat: 'mp3_44100_128',
+    }, { abortSignal: signal, timeoutInSeconds: 90, maxRetries: 0 });
+    return Buffer.from(await new Response(audio).arrayBuffer());
+  }
+
+  async generateWelcome(voice, signal) {
+    const bytes = await this.synthesize('Echo is ready. Press F two to dictate, or F three to start a call.',
+      'en', signal, voice);
+    signal.throwIfAborted();
+    if (!bytes.length) throw Error('ElevenLabs returned no greeting audio.');
+    const directory = await mkdtemp(path.join(this.store.directory, '.welcome-'));
+    try {
+      const file = path.join(directory, 'welcome.mp3');
+      await writeFile(file, bytes, { mode: 0o600 });
+      signal.throwIfAborted();
+      await rename(file, this.welcomePath(voice));
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
   async speak(text,{languageCode='fr'}={}){
     if(!text.trim())return;
     if(text.length>10000)throw Error(this.message('Voice playback supports replies up to 10,000 characters.', 'Réponse trop longue pour une lecture unique (10000 caractères maximum).'));
@@ -151,25 +197,44 @@ export class Audio {
     this.stopPlayback();const generation=this.generation;const controller=new AbortController();this.controller=controller;
     let directory;
     try{
-      const audio=await this.client().textToSpeech.convert(process.env.ELEVENLABS_VOICE_ID||this.store.get('voiceId'),{text,modelId:this.store.get('voiceModel'),languageCode:languageCode??undefined,outputFormat:'mp3_44100_128'},{abortSignal:controller.signal,timeoutInSeconds:90,maxRetries:0});
-      const bytes=Buffer.from(await new Response(audio).arrayBuffer());
+      const bytes = await this.synthesize(text, languageCode, controller.signal);
       if(generation!==this.generation)return;
       directory=await mkdtemp(path.join(tmpdir(),'echo-speech-'));const file=path.join(directory,'reply.mp3');await writeFile(file,bytes,{mode:0o600});
       if(generation!==this.generation)return;
-      const indicator = Boolean(this.onPlayback);
-      const child = spawn('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'error', ...(indicator ? ['-stats'] : []), file], {
-        stdio: indicator ? ['ignore', 'ignore', 'pipe'] : 'ignore',
-      });
-      this.playing = child;
-      if (indicator) {
-        // ffplay reports an audio clock after playback starts. Startup frames have no clock.
-        createInterface({ input: child.stderr }).on('line', line => {
-          if (generation === this.generation && /^\s*\d+\.\d+\s+M-A:/.test(line)) this.setPlaybackActive(true);
-        });
-      }
-      const result=await processDone(child);if(generation===this.generation&&result.code!==0)throw Error(this.message('Voice playback failed. Check the audio output.', 'Lecture audio impossible. Vérifiez la sortie son.'));
+      await this.playFile(file, generation);
     }catch(e){if(generation===this.generation)throw e;}finally{if(generation===this.generation){this.controller=null;this.playing=null;this.setPlaybackActive(false);}if(directory)await rm(directory,{recursive:true,force:true});}
   }
+  async playFile(file, generation) {
+    const indicator = Boolean(this.onPlayback);
+    const child = spawn('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'error', ...(indicator ? ['-stats'] : []), file], {
+      stdio: indicator ? ['ignore', 'ignore', 'pipe'] : 'ignore',
+    });
+    this.playing = child;
+    if (indicator) {
+      // ffplay reports an audio clock after playback starts. Startup frames have no clock.
+      createInterface({ input: child.stderr }).on('line', line => {
+        if (generation === this.generation && /^\s*\d+\.\d+\s+M-A:/.test(line)) this.setPlaybackActive(true);
+      });
+    }
+    const result=await processDone(child);if(generation===this.generation&&result.code!==0)throw Error(this.message('Voice playback failed. Check the audio output.', 'Lecture audio impossible. Vérifiez la sortie son.'));
+  }
+
+  async welcome(file) {
+    if (!available('ffplay')) return;
+    this.stopPlayback();
+    const generation = this.generation;
+    this.controller = new AbortController();
+    try {
+      await this.playFile(file, generation);
+    } finally {
+      if (generation === this.generation) {
+        this.controller = null;
+        this.playing = null;
+        this.setPlaybackActive(false);
+      }
+    }
+  }
+
   stopPlayback(){this.generation++;this.controller?.abort();this.controller=null;this.playing?.kill('SIGKILL');this.playing=null;this.setPlaybackActive(false);}
   async cancelRecording() {
     const r = this.recording;

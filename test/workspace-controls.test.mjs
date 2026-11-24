@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Audio } from '../src/audio.mjs';
 import { Store } from '../src/store.mjs';
 
 const launcher = fileURLToPath(new URL('../bin/echo-tui', import.meta.url));
@@ -188,22 +189,24 @@ try:
     click(45, 1)
     expect(b'Reset conversations')
     click(5, 3)  # Shell
+    expect(b'Open Shell')
+    keys(b'\r')
     expect(b'F5 Workspace')
     click(45, 1)
     expect(b'Reset conversations')
-    keys(b'\x1b[B\x1b[B\x1b[B\r')
-    expect(b'current directory')
-    keys(b'selected directory\r')
-    expect(b'selected directory')
-    keys(b'3')  # Native Codex
+    keys(b'\x1b[B\x1b[B\r')  # Native Codex
+    expect(b'Open Codex')
+    keys(b'\x1b[200~selected directory\x1b[201~\r')
     expect(b'F5 Workspace')
     click(45, 1)
     expect(b'Reset conversations')
     click(5, 2)  # Echo
+    expect(b'Open Echo')
+    keys(b'\r')
     expect(b'F5 Workspace')
     click(45, 1)
     expect(b'Reset conversations')
-    click(5, 7)
+    click(5, 6)
     expect(b'Permanently delete ALL Echo conversations')
     keys(b'RESET CONVERSATIONS')
     keys(b'\x1b')
@@ -225,10 +228,11 @@ finally:
 `, launcher], { cwd, env, encoding: 'utf8', timeout: 16000 });
   if (result.error?.code === 'ENOENT') return t.skip('Python is unavailable for the PTY test.');
   assert.equal(result.status, 0, result.stderr || result.error);
-  assert.deepEqual(readFileSync(path.join(cwd, 'launches'), 'utf8').trim().split('\n').map(JSON.parse), [
+  assert.deepEqual(readFileSync(path.join(cwd, 'launches'), 'utf8').trim().split('\n').map(JSON.parse)
+    .filter(args => args.includes('new-window')), [
     ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', cwd, '-n', 'Shell'],
     ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', selected, '-n', 'Codex', 'env', '-u', 'ECHO_CHAT_API_KEY', 'codex'],
-    ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', selected, '-n', 'Echo', 'echo-tui', '_chat'],
+    ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', cwd, '-n', 'Echo', 'echo-tui', '_chat'],
   ]);
   assert.deepEqual(store.db.prepare('SELECT * FROM messages').all(), []);
 });
@@ -286,9 +290,32 @@ finally:
 });
 
 test('native tabs mirror the same Echo draft and inherit its theme', t => {
-  const { cwd, env, stub } = fixture(t);
+  const { cwd, env, store, stub } = fixture(t);
+  const audio = new Audio(store);
+  store.set('voiceId', 'custom-voice');
+  writeFileSync(audio.welcomePath({ id: store.get('voiceId'), model: store.get('voiceModel') }), 'cached greeting');
   if (spawnSync('tmux', ['-V']).error?.code === 'ENOENT') return t.skip('tmux is unavailable.');
-  stub('codex', "process.stdout.write('Native Codex ready\\n'); process.stdin.resume();");
+  stub('ffplay', `require('node:fs').appendFileSync(process.env.ECHO_DATA_DIR + '/greetings', process.argv.at(-1) + '\\n');`);
+  stub('codex', `
+console.log('Native Codex ready');
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const begin = line.match(/ECHO_[a-f0-9]+_BEGIN/)?.[0];
+  const end = line.match(/ECHO_[a-f0-9]+_END/)?.[0];
+  if (begin && end) console.log('• ' + begin + '\\nKeep the parser simple.\\n' + end);
+});
+`);
+  stub('awf', `
+const fs = require('node:fs');
+const args = process.argv;
+const request = JSON.parse(args[args.indexOf('--input') + 1].slice('context='.length));
+const storage = args[args.indexOf('--storage') + 1];
+fs.appendFileSync(process.env.ECHO_DATA_DIR + '/watch-requests', JSON.stringify(request) + '\\n');
+fs.mkdirSync(storage + '/states');
+fs.writeFileSync(storage + '/states/a.json', JSON.stringify({
+  Status: 'completed', States: { reply: { JSON: { reply: 'Watch test reply' } } }
+}));
+console.log('Workflow ID: a');
+`);
   const result = spawnSync('python3', ['-c', String.raw`
 import fcntl, os, pathlib, pty, select, struct, subprocess, sys, termios, time
 
@@ -320,6 +347,13 @@ try:
     dock = wait_for(lambda: next(socket_dir.glob('tmux-*/*-dock'), None), 'Echo socket missing')
     workspace = dock.with_name(dock.name.removesuffix('-dock'))
     wait_for(lambda: 'Settings' in capture(), 'Echo view did not open')
+    greetings = pathlib.Path(os.environ['ECHO_DATA_DIR']) / 'greetings'
+    wait_for(lambda: greetings.exists() and 'welcome-' in greetings.read_text(), 'Startup greeting did not play')
+    os.write(master, b'/workspace\r')
+    wait_for(lambda: 'Details' in capture() and 'Open a dedicated Echo conversation' in capture(),
+             'Wide workspace did not show the detail panel')
+    os.write(master, b'\x03')
+    wait_for(lambda: 'Open a dedicated Echo conversation' not in capture(), 'Workspace stayed open')
     os.write(master, b'\x02t')
     panes = wait_for(lambda: command('list-panes', '-F', '#{pane_id} #{pane_start_command}')
                      if command('list-windows').count('2 panes') else None, 'Shell has no Echo panel')
@@ -328,8 +362,10 @@ try:
     os.write(master, b'/theme raspberry\r')
     wait_for(lambda: 'bg=#faface' in command('show-options', '-gwv', 'window-active-style'),
              'Shell and Echo backgrounds did not update')
-    assert 'bg=#faface' in tmux(dock, 'show-options', '-gwv', 'window-style').stdout
-    os.write(master, b'shared Echo draft')
+    wait_for(lambda: 'bg=#faface' in tmux(dock, 'show-options', '-gwv', 'window-style').stdout,
+             'Echo dock background did not update')
+    command('set-buffer', 'shared Echo draft')
+    os.write(master, b'\x02]')
     wait_for(lambda: 'shared Echo draft' in capture('-t', side), 'Draft missing from Shell panel')
     os.write(master, b'\x02C')
     wait_for(lambda: 'Codex*' in command('list-windows'), 'Codex tab did not open')
@@ -337,6 +373,48 @@ try:
     assert 'Native Codex ready' in capture('-t', 'echo:2.0')
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 22, 90, 0, 0))
     wait_for(lambda: 'shared Echo draft' in capture('-t', 'echo:2.1'), 'Draft lost after resize')
+    command('select-pane', '-t', 'echo:2.1')
+    os.write(master, b'\x15/workspace\r')
+    wait_for(lambda: 'Reset conversations' in capture('-t', 'echo:2.1'), 'Workspace did not open in the narrow dock')
+    os.write(master, b'\x1b[A\r')
+    wait_for(lambda: '[ Switch ]' in capture('-t', 'echo:2.1') and '[ Watch ]' in capture('-t', 'echo:2.1'),
+             'Narrow workspace did not open the selected Codex tab details')
+    os.write(master, b'w')
+    wait_for(lambda: 'Ask Codex for a summary' in capture('-t', 'echo:2.1'), 'Watch summary menu missing')
+    os.write(master, b'\r')
+    wait_for(lambda: 'Summarize this conversation' in command('show-buffer'), 'Watch request missing from buffer')
+    assert 'Keep the parser simple' not in capture('-t', 'echo:2.0')
+    assert command('display-message', '-p', '#{pane_index}') == '0'
+    os.write(master, b'\x02]\r')
+    wait_for(lambda: 'Keep the parser simple' in capture('-t', 'echo:2.0'), 'Codex did not receive the request')
+    command('select-pane', '-t', 'echo:2.1')
+    wait_for(lambda: '[ Attach ]' in capture('-t', 'echo:2.1') and 'Keep the parser simple' in capture('-t', 'echo:2.1'),
+             'Watch did not preview the Codex summary')
+    os.write(master, b'e\x15Edited: keep the parser simple.\r')
+    wait_for(lambda: '[ Attach ]' in capture('-t', 'echo:2.1') and 'Edited: keep' in capture('-t', 'echo:2.1'),
+             'Watch did not preview the edited summary')
+    os.write(master, b'\r')
+    wait_for(lambda: 'Codex summary attached' in capture('-t', 'echo:2.1'), 'Watch did not attach the summary')
+    requests = pathlib.Path(os.environ['ECHO_DATA_DIR']) / 'watch-requests'
+    assert not requests.exists()
+    os.write(master, b'What happened?\r')
+    wait_for(lambda: 'Watch test reply' in capture('-t', 'echo:2.1'), 'Echo did not answer the Watch question')
+    os.write(master, b'And now?\r')
+    wait_for(lambda: requests.exists() and len(requests.read_text().splitlines()) == 2, 'Second turn did not run')
+    import json
+    first, second = map(json.loads, requests.read_text().splitlines())
+    assert first['terminalCapture'] == 'Edited: keep the parser simple.'
+    assert 'terminalCapture' not in second
+    os.write(master, b'/workspace\r')
+    wait_for(lambda: 'Reset conversations' in capture('-t', 'echo:2.1'), 'Workspace did not reopen')
+    os.write(master, b'\x1b[A\r')
+    wait_for(lambda: '[ Close tab ]' in capture('-t', 'echo:2.1'), 'Close tab action missing')
+    os.write(master, b'k')
+    wait_for(lambda: 'Confirm close' in capture('-t', 'echo:2.1'), 'Missing close confirmation')
+    assert 'Codex' in command('list-windows')
+    os.write(master, b'\r')
+    wait_for(lambda: 'Codex' not in command('list-windows'), 'Confirmed Codex tab did not close')
+    assert len(greetings.read_text().splitlines()) == 1
     os.write(master, b'\x02d')
     assert child.wait(timeout=5) == 0
     assert tmux(dock, 'has-session').returncode != 0
@@ -348,7 +426,8 @@ finally:
     os.close(master)
 `, launcher], {
     cwd, encoding: 'utf8', timeout: 30000,
-    env: { ...env, ECHO_TMUX_SOCKET: '', TMUX_TMPDIR: cwd, ECHO_CHAT_PROVIDER: 'openai-compatible' },
+    env: { ...env, ECHO_TMUX_SOCKET: '', TMUX_TMPDIR: cwd, ECHO_CHAT_PROVIDER: 'openai-compatible',
+      ECHO_CHAT_BASE_URL: 'http://127.0.0.1:31337', ECHO_CHAT_MODEL: 'mock', ELEVENLABS_API_KEY: '', ELEVENLABS_VOICE_ID: '' },
   });
   if (result.error?.code === 'ENOENT') return t.skip('python3 is unavailable.');
   assert.equal(result.status, 0, result.stderr || result.error);

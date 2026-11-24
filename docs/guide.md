@@ -11,7 +11,7 @@ Echo is a terminal user interface (TUI) for an AWF-powered work partner and conv
 - [Personality and lorebooks](#personality-and-lorebooks)
 - [Choose a conversation model](#choose-a-conversation-model)
 - [Voice playback](#voice-playback)
-- [Codex quota](#codex-quota)
+- [Usage quotas](#usage-quotas)
 - [Hand off a brief to Codex](#hand-off-a-brief-to-codex)
 - [Share context from a Codex tab](#share-context-from-a-codex-tab)
 - [Storage and data sent to services](#storage-and-data-sent-to-services)
@@ -38,11 +38,15 @@ For direct use from the source checkout, `./start.sh` and `npm start` also launc
 
 Click a tab name in the top tmux bar to switch tabs. In Echo, click **Workspace**
 in the upper right, press **F5**, or type `/workspace`. Click an action or press
-its displayed number. **Echo**, **Shell**, and **Codex** open tabs in the current
-directory. Choose **Directory**, enter a path, and press Enter to set the
-destination for subsequent launches from that menu. Clear the field and press
-Enter to return to the current directory. Use the arrow keys to scroll the menu
-in a short terminal.
+its displayed number. Choose **Shell**, **Codex**, or **Echo** to open a new
+tab. Enter or paste a folder path when prompted, or leave the field empty and
+press Enter to use the current Echo folder. Press Escape to return to the menu.
+
+The Workspace list includes open tabs. In a wide terminal, the right panel
+shows the selected tab’s folder and actions. In a narrow panel, select a tab
+to open its details. Click **Switch**, or press Enter from the details, to
+open the tab. Use **Close tab** to close it after confirmation. **Watch**
+opens the selected Codex tab in Watch.
 
 Press Ctrl-b, release it, then press the listed key.
 
@@ -103,6 +107,7 @@ when you are at the bottom of the transcript. Ask for the current date or time i
 | Key or command | Action |
 | --- | --- |
 | Enter | Send the composer text or run a slash command |
+| `/clear` | Clear the visible chat and keep the saved conversation and context |
 | ↑ / ↓, Page Up / Page Down | Scroll the transcript while keeping your draft |
 | F1 or `/help` | Open the command list. Use the same scroll keys inside help |
 | F5 or `/workspace` | Open the workspace launcher |
@@ -114,6 +119,11 @@ when you are at the bottom of the transcript. Ask for the current date or time i
 | Escape | Stop voice input or a call, or close help |
 | Ctrl-C | Cancel active voice activity or an active reply, or close an idle Echo tab |
 | `/quit` | Close the Echo tab |
+
+Paste text using your terminal's paste shortcut, often **Ctrl-Shift-V** on
+Linux. In Echo's tmux workspace, **Ctrl-b**, then **]**, pastes the tmux
+buffer. Pasted multiline messages stay in the composer until you press Enter.
+Paths can also be pasted into the import and directory fields.
 
 You can compose the next message while Echo is working and send it when Echo is ready.
 `/handoff-edit` gives your editor the terminal and returns to the chat when the editor exits.
@@ -238,7 +248,19 @@ Use **Settings → Personality** to view or set the saved voice ID.
 
 Use `/voice-id` to view the saved voice ID or `/voice-id <id>` to update it. If set, `ELEVENLABS_VOICE_ID` takes precedence during playback. Use `/speak` to play the latest response or `/voice` to toggle automatic playback. ElevenLabs receives the reply text when playback is requested.
 
-The Echo tab shows a small ripple in the tmux status bar while ffplay is playing a reply. Press Ctrl-C to cancel playback.
+Fading circular ripples appear above the composer while Echo is speaking, including in the side panel when it has enough space. Press Ctrl-C to cancel playback.
+
+When a workspace opens, Echo plays a short English greeting. Until you set an
+ElevenLabs voice ID, it uses the bundled synthesized recording. Once you set
+a voice ID, Echo uses only a matching ElevenLabs recording. If it is missing
+and a key is available, Echo generates it before playing it. Cached
+recordings work offline. Changing the voice prepares the matching recording.
+Playback requires `ffplay`.
+
+Use **Settings → Personality → Startup greeting** to toggle playback, or
+**Generate ElevenLabs greeting** to regenerate the recording. The commands
+are `/welcome-voice` and `/welcome-generate`. Generating a clip sends the
+greeting text to ElevenLabs. The recording is stored alongside Echo’s database.
 
 ### Microphone input and simulated calls
 
@@ -277,9 +299,14 @@ messages. Call replies are sent to ElevenLabs for speech synthesis.
 In either mode, ask Echo what it thinks or invite it to ask follow-up questions.
 Echo responds using its active personality and the context of the conversation.
 
-## Codex quota
+## Usage quotas
 
 With default Codex chat, the Echo tab shows the remaining percentage for the Codex usage window closest to its limit, alongside its duration. Echo checks when the tab opens and every five minutes using the Codex app server's account rate-limit read. Use `/quota` to refresh and show all available windows, including from chat outside tmux. The indicator shows “Codex quota unavailable” if Echo cannot obtain valid window data.
+
+With a configured ElevenLabs voice ID, the status bar also shows the
+percentage remaining in the subscription allowance reported for your API key.
+Echo refreshes it every five minutes and on `/quota`. If the key cannot read
+subscription details, the indicator shows that the quota is unavailable.
 
 ## Hand off a brief to Codex
 
@@ -299,7 +326,21 @@ Editing uses the executable named by `VISUAL`, then `EDITOR`, or defaults to `vi
 
 Use `/tabs` to find the Codex tab's index, then `/capture <index>` to attach its recent terminal output to your next message. For a smaller excerpt, copy the passage you want to discuss into your Echo message. You can ask for a second opinion, a question to raise, or an explanation of what Codex just did.
 
-A possible future Watch mode would let you choose a Codex tab and share selected events after you enable it. This is a design idea. Use `/capture` or a pasted excerpt to share context in the current workspace.
+Open **Workspace → Watch**, or type `/watch` in fullscreen Echo, and select
+a Codex tab. Choose **Ask Codex for a summary** to focus its pane and put
+the request in the tmux buffer. Paste into the empty Codex composer with
+**Ctrl-b**, then **]**, and send or queue it. Echo shows the summary
+automatically. If you leave Watch or the request takes more than three
+minutes, reopen the same Watch tab and choose **Check for summary**.
+
+Echo previews the reply identified by the markers in that request. Choose
+**Edit** to revise the preview, **Back** to leave it unshared, or **Attach**
+to include it with your next chat message or spoken turn. Use
+**Remove attached excerpt** in Watch to cancel a pending attachment.
+
+Use **Share recent excerpt** when exact terminal output matters. That option
+previews up to 24 lines and 2,500 characters. Watch reads the selected pane
+during a summary request or when you ask for an excerpt.
 
 ## Storage and data sent to services
 

@@ -49,14 +49,14 @@ with open(sys.argv[1], 'w') as brief:
 `, { mode: 0o700 });
   return { cwd, data, id, env: {
     ...process.env, TERM: 'xterm-256color', TMUX: '', ECHO_TMUX_SOCKET: '',
-    ECHO_CHAT_PROVIDER: 'codex', ECHO_CHAT_API_KEY: '', ECHO_DATA_DIR: data,
+    ECHO_CHAT_PROVIDER: 'codex', ECHO_CHAT_API_KEY: '', ELEVENLABS_API_KEY: '', ECHO_DATA_DIR: data,
     ECHO_NODE_BIN: process.execPath, VISUAL: path.join(bin, 'edit'),
     PATH: `${bin}:${process.env.PATH}`,
   } };
 }
 
 const ptyHarness = String.raw`
-import fcntl, os, pty, re, select, signal, struct, subprocess, sys, termios, time
+import fcntl, os, pty, re, select, signal, sqlite3, struct, subprocess, sys, termios, time
 
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 25, 90, 0, 0))
@@ -96,6 +96,7 @@ def clear():
 try:
     expect(b'F1 Help')
     assert b'\x1b[?1049h' in output
+    assert b'\x1b[?2004h' in output
     expect(b'Saved reply {red-fg}literal{/red-fg}')
     assert b'\x1b]0;untrusted title' not in output
     if sys.argv[2] == 'settings':
@@ -111,7 +112,7 @@ try:
         key(b'\x1b')
         key(b'\x1b[B\x1b[B\r')
         expect(b'Path to a Markdown or JSON persona')
-        key(b'new persona.md\r')
+        key(b'\x1b[200~new persona.md\x1b[201~\r')
         resize(25, 89)  # Redraw full lines after incremental terminal writes.
         expect(b'Personality preview')
         expect(b'Be practical.')
@@ -169,6 +170,21 @@ try:
         assert p.returncode == 0, repr(output[-2800:])
         assert termios.tcgetattr(slave) == original
         sys.exit(0)
+    if sys.argv[2] == 'paste':
+        os.write(master, b'\x1b[20')
+        time.sleep(.005)
+        key(b'0~first line\r\nsecond line\x1b[201~')
+        with sqlite3.connect(os.path.join(os.environ['ECHO_DATA_DIR'], 'echo.sqlite')) as db:
+            query = "SELECT COUNT(*) FROM messages WHERE role = 'assistant' AND text LIKE 'Offline reply%'"
+            assert db.execute(query).fetchone() == (0,)
+            key(b'\r')
+            end = time.monotonic() + 5
+            while db.execute(query).fetchone() == (0,) and time.monotonic() < end:
+                collect()
+            assert db.execute(query).fetchone() == (1,)
+        key(b'/quit\r')
+        assert p.wait(timeout=5) == 0
+        sys.exit(0)
     key(b'Cancel this turn\r')
     end = time.monotonic() + 5
     while not os.path.exists('cancel-started') and time.monotonic() < end:
@@ -219,6 +235,15 @@ try:
         key(b'\r')
         expect(b'Edited brief')
         assert b'\x1b[?1049h' in output
+        assert b'\x1b[?2004h' in output
+        key(b'/clear\r')
+        clear()
+        resize(25, 90)
+        expect(b'F1 Help')
+        assert b'Offline reply' not in output
+        key(b'/history\r')
+        resize(24, 89)
+        expect('Offline reply — A café!'.encode())
         key(b'/quit\r')
     p.wait(timeout=5)
     expect(b'\x1b[?1049l')
@@ -278,6 +303,18 @@ test('Settings opens by mouse and keyboard, reviews data in a narrow terminal, a
     assert.equal(store.get('workspacePersona'), 'Be practical.');
     assert.equal(store.memories(project.cwd).length, 1);
     assert.equal(store.memories(project.cwd, { pending: true }).length, 0);
+  } finally {
+    store.close();
+  }
+});
+
+
+test('bracketed paste preserves multiline drafts until Enter', t => {
+  const project = fixture(t);
+  run(project, 'paste');
+  const store = new Store(project.data);
+  try {
+    assert.equal(store.getMessages(project.id).at(-2).text, 'first line\nsecond line');
   } finally {
     store.close();
   }

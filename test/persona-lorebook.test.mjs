@@ -174,9 +174,17 @@ const args = process.argv;
 const payload = args[args.indexOf('--input') + 1].slice('context='.length);
 const context = JSON.parse(payload);
 if (context.message === 'fail') process.exit(1);
-fs.writeFileSync('sent.json', payload);
 const storage = args[args.indexOf('--storage') + 1];
 fs.mkdirSync(storage + '/states');
+if (context.message === 'quota error') {
+  fs.writeFileSync(storage + '/states/a.json', JSON.stringify({
+    Status: 'failed', States: { reply: { Error: 'step execution failed' } }
+  }));
+  console.log('Workflow ID: a');
+  console.error('429 Too Many Requests: synthetic private payload');
+  process.exit(1);
+}
+fs.writeFileSync('sent.json', payload);
 fs.writeFileSync(storage + '/states/a.json', JSON.stringify({
   Status: 'completed', States: { reply: { JSON: { reply: 'Offline reply' } } }
 }));
@@ -214,10 +222,12 @@ console.log('Workflow ID: a');
     encoding: 'utf8',
     env: { ...process.env, ECHO_DATA_DIR: f.data, PATH: `${bin}:${process.env.PATH}` },
   });
-  const result = run('\x01'.repeat(7500) + 'message\nfail\n/references-used\n/quit\n');
+  const result = run('\x01'.repeat(7500) + 'message\nfail\nquota error\n/references-used\n/quit\n');
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Offline reply/);
   assert.match(result.stdout, /The AWF workflow failed/);
+  assert.match(result.stdout, /Codex reported a usage limit/);
+  assert.doesNotMatch(result.stdout, /synthetic private payload/);
   assert.match(result.stdout, /First/);
   assert.doesNotMatch(result.stdout, /Dropped reference/);
   const sent = JSON.parse(readFileSync(path.join(f.cwd, 'sent.json'), 'utf8'));

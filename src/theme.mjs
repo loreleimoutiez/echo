@@ -62,8 +62,7 @@ export function tmuxThemeCommands(palette) {
     ...['window-style', 'window-active-style'].flatMap(option =>
       ['set-option', '-w', '-g', option, terminalStyle, ';']),
     'set-option', '-w', '-g', 'mode-style', highlight, ';',
-    'set-option', '-t', 'echo', 'window-status-current-format', `#[${highlight}] #I:#W `, ';',
-    'set-option', '-t', 'echo', '@echo_wave_color', palette.accent,
+    'set-option', '-t', 'echo', 'window-status-current-format', `#[${highlight}] #I:#W `,
   ];
 }
 
@@ -86,7 +85,7 @@ export function contrastText(color) {
   return contrastRatio(color, '#000000') >= contrastRatio(color, '#ffffff') ? '#000000' : '#ffffff';
 }
 
-function mix(from, to, amount) {
+export function mix(from, to, amount) {
   const target = channelsOf(to);
   return '#' + channelsOf(from).map((channel, i) => Math.round(channel + (target[i] - channel) * amount)
     .toString(16).padStart(2, '0')).join('');

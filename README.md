@@ -52,7 +52,7 @@ When you return to that directory later, ask “What did we decide about storage
 
 ### Use the chat and workspace controls
 
-- Click the tabs in the top tmux bar to switch between Echo, Shell, and Codex. In Echo, click **Workspace** or press **F5** to open the launcher. Pick **Echo**, **Shell**, or **Codex** to open a tab. Use **Directory** to change where new tabs open. Shell and Codex tabs keep the main Echo conversation visible in a side panel.
+- Click the tabs in the top tmux bar to switch between Echo, Shell, and Codex. In Echo, click **Workspace** or press **F5** to open the launcher. Pick **Echo**, **Shell**, or **Codex**, then enter a folder or press Enter to use the current one. Shell and Codex tabs keep the main Echo conversation visible in a side panel.
 - Click **Settings** or press **F6** to view or change your persona, review memories and proposals, and preview, activate, or export lorebooks. See the [customization controls](docs/guide.md#personality-and-lorebooks).
 - In **Settings → Theme**, choose one of five dark or five light palettes, swap its main colors with **Invert colors**, or set a custom accent.
 - The line below the header shows Echo's active profile and available disk space, RAM, and CPU temperature when available. Click the line or choose **System** in **Workspace** for details.

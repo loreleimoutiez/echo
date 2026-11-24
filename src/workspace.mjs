@@ -85,7 +85,7 @@ function startWorkspace(mode, directory) {
   }
   env.ECHO_DOCK_SOCKET = dock;
   const status = terminal([
-    '-L', dock, '-f', '/dev/null', ...start, '-d', ...workspaceTabArgs('assistant', directory),
+    '-L', dock, '-f', '/dev/null', ...start, '-d', ...workspaceTabArgs('assistant', directory), '--welcome',
     ';', 'set-option', '-t', 'echo', 'status', 'off',
     ';', 'set-option', '-t', 'echo', 'prefix', 'None',
     ';', 'set-hook', '-g', 'client-attached', 'set-option -g exit-unattached on',
@@ -121,9 +121,9 @@ try {
     process.exitCode = terminal(['-L', socket, ...splitDock(dockSocket, directory)]);
   } else if (mode === '_dock-cleanup' && socket && dockSocket && !directory) {
     closeEmptyTerminalTabs();
-  } else if (mode === '_chat' && !directory) {
+  } else if (mode === '_chat' && !extra.length && (!directory || directory === '--welcome')) {
     const { chat } = await import('./assistant.mjs');
-    await chat();
+    await chat({ welcome: directory === '--welcome' });
   } else {
     if (extra.length || (mode && !['shell', 'codex', 'assistant'].includes(mode))) {
       throw Error(help);

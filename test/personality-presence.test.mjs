@@ -168,7 +168,7 @@ test('quota checks coalesce, show the closest window, and clear on close', async
   assert.deepEqual(updates.at(-1), ['@echo_quota', '']);
 });
 
-test('wave waits for the ffplay audio clock, advances, and clears on exit, failure, or cancellation', async t => {
+test('playback starts at the ffplay audio clock and clears on exit, failure, or cancellation', async t => {
   const file = fixture(t);
   const ffplay = file('ffplay', `#!/usr/bin/env node
 process.stderr.write(' nan M-A: nan\\r');
@@ -184,53 +184,72 @@ setTimeout(() => {
     process.env.PATH = previousPath;
     delete process.env.ECHO_TEST_PLAY;
   });
-  const wave = [];
+  const playback = [];
   const events = new EventEmitter();
-  const presence = createPresence({
-    read: async () => [],
-    frameInterval: 10,
-    status(option, value) {
-      if (option === '@echo_wave') {
-        wave.push(value);
-        events.emit('frame', value);
-      }
-    },
-  });
-  const audio = new Audio({ get: () => 'test' }, { onPlayback: presence.playback });
-  t.after(async () => { await audio.close(); await presence.close(); });
+  const audio = new Audio({ get: () => 'test' }, { onPlayback(active) {
+    playback.push(active);
+    events.emit('playback', active);
+  } });
+  t.after(() => audio.close());
   let synthesize;
   audio.client = () => ({ textToSpeech: { convert: () => new Promise(resolve => { synthesize = resolve; }) } });
   const speaking = audio.speak('Test playback');
   await delay(30);
-  assert.deepEqual(wave, []);
-  const frame = once(events, 'frame', { signal: AbortSignal.timeout(2000) });
+  assert.deepEqual(playback, []);
+  const frame = once(events, 'playback', { signal: AbortSignal.timeout(2000) });
   synthesize(new Uint8Array([1]));
-  assert.notEqual((await frame)[0], '');
+  assert.equal((await frame)[0], true);
   await speaking;
-  assert.ok(new Set(wave.filter(Boolean)).size > 1);
-  assert.equal(wave.at(-1), '');
+  assert.deepEqual(playback, [true, false]);
 
   audio.client = () => ({ textToSpeech: { convert: async () => new Uint8Array([1]) } });
   process.env.ECHO_TEST_PLAY = 'startup-failure';
-  const count = wave.length;
+  const count = playback.length;
   await assert.rejects(audio.speak('Fail before playback'));
-  assert.equal(wave.length, count);
+  assert.equal(playback.length, count);
 
   process.env.ECHO_TEST_PLAY = 'failure';
-  const failedFrame = once(events, 'frame', { signal: AbortSignal.timeout(2000) });
+  const failedFrame = once(events, 'playback', { signal: AbortSignal.timeout(2000) });
   const failure = assert.rejects(audio.speak('Fail during playback'));
   await failedFrame;
   await failure;
-  assert.equal(wave.at(-1), '');
+  assert.equal(playback.at(-1), false);
 
   delete process.env.ECHO_TEST_PLAY;
-  const nextFrame = once(events, 'frame', { signal: AbortSignal.timeout(2000) });
+  const nextFrame = once(events, 'playback', { signal: AbortSignal.timeout(2000) });
   const cancelled = audio.speak('Cancel playback');
   await nextFrame;
   audio.stopPlayback();
-  assert.equal(wave.at(-1), '');
-  const cancelledCount = wave.length;
+  assert.equal(playback.at(-1), false);
+  const cancelledCount = playback.length;
   await cancelled;
   await delay(40);
-  assert.equal(wave.length, cancelledCount);
+  assert.equal(playback.length, cancelledCount);
+});
+
+test('ElevenLabs quota is conditional and displays the available percentage', async () => {
+  const updates = [];
+  let enabled = false;
+  let reads = 0;
+  let remaining = 37.6;
+  const presence = createPresence({
+    autoQuota: false,
+    read: async () => [],
+    voiceEnabled: () => enabled,
+    readVoice: async () => { reads++; return remaining; },
+    status: (...update) => updates.push(update),
+  });
+  try {
+    assert.doesNotMatch(await presence.quota(), /ElevenLabs/);
+    assert.equal(reads, 0);
+    enabled = true;
+    assert.deepEqual(await Promise.all([presence.refreshVoice(), presence.refreshVoice()]),
+      ['ElevenLabs 37% left', 'ElevenLabs 37% left']);
+    assert.equal(reads, 1);
+    assert.deepEqual(updates.at(-1), ['@echo_elevenlabs', 'ElevenLabs 37% left']);
+    remaining = null;
+    assert.match(await presence.quota(), /ElevenLabs quota unavailable/);
+  } finally {
+    await presence.close();
+  }
 });

@@ -37,6 +37,7 @@ process.stdin.on('data', () => { log('capture ended'); process.exit(0); });
 `);
   executable('ffplay', `${log}
 log('playback');
+process.stderr.write('  0.02 M-A: 0.000 fd=0\\r');
 const timer = setInterval(() => {
   if (!fs.existsSync('complete-playback')) return;
   fs.unlinkSync('complete-playback');
@@ -200,6 +201,7 @@ key(f2)
 assert events().count('capture') == 1
 mark('complete-synthesis')
 count('playback', 1)
+until(lambda: re.search('[⠁-⣿]', output.decode('utf-8', errors='ignore')), 'circular ripple')
 key(f2)
 assert events().count('capture') == 1
 mark('complete-playback')

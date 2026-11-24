@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,rmSync,readFileSync,statSync} from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {Audio} from '../src/audio.mjs';
@@ -17,7 +17,7 @@ process.stdin.on('data',()=>process.exit(0));
  writeFileSync(path.join(directory,'ffplay'),'#!/usr/bin/env node\nsetTimeout(()=>process.exit(0),100);\n',{mode:0o755});
  process.env.PATH=directory+':'+originalPath;delete process.env.ELEVENLABS_VOICE_ID;
  const settings={voiceId:'glod-id',voiceModel:'eleven_flash_v2_5',transcriptionModel:'scribe_v3'};
- audio=new Audio({get:key=>settings[key]});const calls=[];
+ audio=new Audio({directory,get:key=>settings[key]});const calls=[];
  audio.client=()=>({
    speechToText:{convert:async input=>{calls.push(input);return {text:'Comprendre ce projet'}}},
    textToSpeech:{convert:async(id,input)=>{
@@ -30,6 +30,33 @@ process.stdin.on('data',()=>process.exit(0));
  await Promise.race([silence,new Promise((_,reject)=>setTimeout(()=>reject(Error('Silence not detected')),1500).unref())]);
  assert.equal(await audio.finishRecording(),'Comprendre ce projet');assert.equal(calls[0].modelId,'scribe_v3');assert.ok(calls[0].file instanceof File);
  await audio.speak('Bonjour');assert.equal(calls[1].id,'glod-id');assert.equal(calls[1].languageCode,'fr');
+ const oldKey = process.env.ELEVENLABS_API_KEY;
+ process.env.ELEVENLABS_API_KEY = 'mock-key';
+ const client = audio.client;
+ try {
+   audio.client = () => ({ user: { subscription: { get: async () => ({
+     characterCount: 250, characterLimit: 1000,
+   }) } } });
+   assert.equal(await audio.remainingQuota(new AbortController().signal), 75);
+ } finally {
+   audio.client = client;
+   if (oldKey === undefined) delete process.env.ELEVENLABS_API_KEY;
+   else process.env.ELEVENLABS_API_KEY = oldKey;
+ }
+ const signal = new AbortController().signal;
+ const firstVoice = audio.voice();
+ await audio.generateWelcome(firstVoice, signal);
+ const firstGreeting = audio.welcomePath(firstVoice);
+ assert.deepEqual([...readFileSync(firstGreeting)], [1, 2, 3]);
+ assert.equal(statSync(firstGreeting).mode & 0o777, 0o600);
+ assert.equal(calls[2].languageCode, 'en');
+ settings.voiceId = 'updated-voice';
+ const nextVoice = audio.voice();
+ await audio.generateWelcome(nextVoice, signal);
+ assert.notEqual(audio.welcomePath(nextVoice), firstGreeting);
+ assert.equal(calls[3].id, 'updated-voice');
+ await audio.welcome(audio.welcomePath(nextVoice));
+ assert.equal(calls.length, 4); // Playing the saved greeting makes no synthesis request.
  audio.client=()=>({textToSpeech:{convert:(_id,_input,options)=>new Promise((_,reject)=>options.abortSignal.addEventListener('abort',()=>reject(Error('Aborted')),{once:true}))}});
  const speaking=audio.speak('Interrompre');setTimeout(()=>audio.stopPlayback(),20);await speaking;
  assert.equal(audio.playing,null);

@@ -3,7 +3,6 @@ import { once } from 'node:events';
 import { Codex } from './codex.mjs';
 
 const quotaInterval = 5 * 60_000;
-const waveFrames = ['▂▁▁▁▁', '▃▂▁▁▁', '▂▃▂▁▁', '▁▂▃▂▁', '▁▁▂▃▂', '▁▁▁▂▃'];
 
 function quotaWindows(result) {
   const codex = result?.rateLimitsByLimitId?.codex;
@@ -51,8 +50,12 @@ function duration(minutes) {
 }
 
 function remainingLabel({ remaining, minutes }) {
+  return `${duration(minutes)} ${remainingPercent(remaining)}`;
+}
+
+function remainingPercent(remaining) {
   const percent = remaining > 0 && remaining < 1 ? '<1' : Math.floor(remaining);
-  return `${duration(minutes)} ${percent}% left`;
+  return `${percent}% left`;
 }
 
 function tmuxStatus() {
@@ -61,17 +64,21 @@ function tmuxStatus() {
   if (!socket || !process.env.TMUX || !/^%\d+$/.test(pane)) return;
   const run = (...args) => spawnSync('tmux', ['-L', socket, ...args], { encoding: 'utf8', timeout: 150 });
   const window = run('display-message', '-p', '-t', pane, '#{window_id}').stdout?.trim();
-  if (!/^@\d+$/.test(window)) return;
   return (option, value) => {
+    if (option === '@echo_elevenlabs') {
+      run('set-option', ...(value ? ['-t', 'echo', option, value] : ['-u', '-t', 'echo', option]));
+      return;
+    }
+    if (!/^@\d+$/.test(window)) return;
     const args = value ? ['-w', '-t', window, option, value] : ['-wu', '-t', window, option];
     run('set-option', ...args, ';', 'refresh-client', '-S');
   };
 }
 
-export function createPresence({ status = tmuxStatus(), read = readCodexQuota, frameInterval = 160, autoQuota = true } = {}) {
+export function createPresence({ status = tmuxStatus(), read = readCodexQuota, autoQuota = true, voiceEnabled = () => false, readVoice } = {}) {
   const controller = new AbortController();
   let check;
-  let wave;
+  let voiceCheck;
   function refresh() {
     if (controller.signal.aborted) return Promise.resolve([]);
     if (!check) {
@@ -85,42 +92,45 @@ export function createPresence({ status = tmuxStatus(), read = readCodexQuota, f
     }
     return check;
   }
-  let timer;
-  if (status && autoQuota) {
-    status('@echo_quota', 'Codex quota …');
-    void refresh();
-    timer = setInterval(refresh, quotaInterval).unref();
-  }
-  function playback(active) {
-    if (!status) return;
-    if (!active) {
-      if (wave) {
-        clearInterval(wave);
-        wave = undefined;
-        status('@echo_wave', '');
-      }
-    } else if (!wave && !controller.signal.aborted) {
-      let index = 0;
-      const draw = () => status('@echo_wave', waveFrames[index++ % waveFrames.length]);
-      draw();
-      wave = setInterval(draw, frameInterval).unref();
+  function refreshVoice() {
+    if (controller.signal.aborted || !voiceEnabled()) return Promise.resolve('');
+    if (!voiceCheck) {
+      voiceCheck = Promise.resolve().then(() => readVoice(controller.signal)).catch(() => null)
+        .then(remaining => {
+          const label = Number.isFinite(remaining) ? `ElevenLabs ${remainingPercent(remaining)}` : 'ElevenLabs quota unavailable';
+          if (!controller.signal.aborted) status?.('@echo_elevenlabs', label);
+          return label;
+        }).finally(() => { voiceCheck = undefined; });
     }
+    return voiceCheck;
+  }
+  let timer;
+  if (status && (autoQuota || readVoice)) {
+    if (autoQuota) {
+      status('@echo_quota', 'Codex quota …');
+      void refresh();
+    }
+    void refreshVoice();
+    timer = setInterval(() => {
+      if (autoQuota) void refresh();
+      void refreshVoice();
+    }, quotaInterval).unref();
   }
   return {
-    playback: status ? playback : undefined,
+    refreshVoice,
     async quota() {
-      const windows = await refresh();
-      return windows.length
+      const [windows, voice] = await Promise.all([refresh(), refreshVoice()]);
+      const codex = windows.length
         ? windows.map(window => `Codex ${window.window} · ${remainingLabel(window)}`).join('\n')
         : 'Codex quota unavailable.';
+      return voice ? codex + '\n' + voice : codex;
     },
     async close() {
-      if (controller.signal.aborted) return check;
+      if (controller.signal.aborted) return Promise.all([check, voiceCheck]);
       controller.abort();
       clearInterval(timer);
-      playback(false);
       status?.('@echo_quota', '');
-      await check;
+      await Promise.all([check, voiceCheck]);
     },
   };
 }

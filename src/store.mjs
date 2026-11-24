@@ -4,6 +4,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {bookDetails,loreEntry} from './imports.mjs';
 
+export const DEFAULT_VOICE_ID = 'wRg6MnqerUps840Fs1R2';
 export const DEFAULT_IDENTITY = `Tu t'appelles Echo. Tu es un partenaire de travail fiable, curieux et pédagogue.
 Tu aides à comprendre, décider et construire. Tu réponds en français, naturellement, sans flatterie.
 Tu exposes les raisons et les compromis, sépares faits, hypothèses et incertitudes et donnes des exemples concrets.
@@ -38,7 +39,7 @@ export class Store {
       CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF text ON messages BEGIN DELETE FROM message_search WHERE id=old.id; INSERT INTO message_search(id,text) VALUES(new.id,new.text); END;
     `);
     chmodSync(path.join(directory,'echo.sqlite'),0o600);
-    for(const [key,value] of Object.entries({identity:DEFAULT_IDENTITY,profile:DEFAULT_PROFILE,teaching:DEFAULT_TEACHING,voiceId:'wRg6MnqerUps840Fs1R2',voiceModel:'eleven_flash_v2_5',transcriptionModel:'scribe_v3',model:'',autoVoice:'false',memorySuggestions:'true'}))
+    for(const [key,value] of Object.entries({identity:DEFAULT_IDENTITY,profile:DEFAULT_PROFILE,teaching:DEFAULT_TEACHING,voiceId:DEFAULT_VOICE_ID,voiceModel:'eleven_flash_v2_5',transcriptionModel:'scribe_v3',model:'',autoVoice:'false',memorySuggestions:'true'}))
       this.db.prepare('INSERT OR IGNORE INTO settings VALUES(?,?)').run(key,value);
     this.db.prepare("UPDATE messages SET status='interrupted' WHERE status='streaming'").run();
     this.importLegacy();
