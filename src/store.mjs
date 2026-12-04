@@ -16,17 +16,43 @@ export const DEFAULT_TEACHING = `Explique d'abord l'idée utile, puis son foncti
 Relie les explications à mon projet. Propose un petit exercice ou une question de compréhension quand cela sert le sujet, sans le faire systématiquement.
 Si je demande une réponse rapide, reste bref. Si je souhaite approfondir, construis une explication structurée.`;
 
+function memoryKey(text) {
+  const normalized = text.normalize('NFC').toLowerCase()
+    .replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
+    .replace(/\s+/gu, ' ').trim();
+  return normalized.replace(/[.!?…]+$/u, '').trim() || normalized;
+}
+
 export class Store {
+  #transactionActive = false;
+
   constructor(directory) {
     this.directory=directory;
     mkdirSync(directory,{recursive:true,mode:0o700});chmodSync(directory,0o700);
     this.db=new DatabaseSync(path.join(directory,'echo.sqlite'));
+    this.db.function('memory_key', { deterministic: true }, memoryKey);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;
       CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,cwd TEXT NOT NULL,summary TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(id),role TEXT NOT NULL,text TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'completed',created INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS messages_session ON messages(session_id,created);
       CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY,scope TEXT NOT NULL,cwd TEXT NOT NULL DEFAULT '',text TEXT NOT NULL,state TEXT NOT NULL,source TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS project_documents(id TEXT PRIMARY KEY, cwd TEXT NOT NULL, data TEXT NOT NULL,
+        source TEXT NOT NULL, updated INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS project_documents_cwd ON project_documents(cwd,updated);
+      CREATE TABLE IF NOT EXISTS project_document_pages(
+        id INTEGER PRIMARY KEY, document_id TEXT NOT NULL REFERENCES project_documents(id) ON DELETE CASCADE,
+        page INTEGER NOT NULL, text TEXT NOT NULL, UNIQUE(document_id,page)
+      );
+      CREATE VIRTUAL TABLE IF NOT EXISTS project_document_search USING fts5(
+        text, content='project_document_pages', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+      );
+      CREATE TRIGGER IF NOT EXISTS project_document_page_insert AFTER INSERT ON project_document_pages BEGIN
+        INSERT INTO project_document_search(rowid,text) VALUES(new.id,new.text);
+      END;
+      CREATE TRIGGER IF NOT EXISTS project_document_page_delete AFTER DELETE ON project_document_pages BEGIN
+        INSERT INTO project_document_search(project_document_search,rowid,text) VALUES('delete',old.id,old.text);
+      END;
       CREATE TABLE IF NOT EXISTS cards(id TEXT PRIMARY KEY,title TEXT NOT NULL,keywords TEXT NOT NULL,text TEXT NOT NULL,cwd TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1);
       CREATE TABLE IF NOT EXISTS lorebooks(id TEXT PRIMARY KEY,title TEXT NOT NULL,cwd TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS lorebook_entries(
@@ -64,7 +90,7 @@ export class Store {
       this.db.exec(`DELETE FROM messages;
         DELETE FROM message_search;
         DELETE FROM sessions;
-        DELETE FROM settings WHERE key GLOB 'lastReferences:*' OR key GLOB 'lastMemories:*';`);
+        DELETE FROM settings WHERE key GLOB 'lastReferences:*' OR key GLOB 'lastMemories:*' OR key GLOB 'lastDailyRecap:*';`);
       this.set('conversationGeneration', randomUUID());
     });
   }
@@ -82,18 +108,100 @@ export class Store {
   search(query){const words=query.match(/[\p{L}\p{N}]+/gu)||[];if(!words.length)return [];
     const match=words.map(w=>'"'+w+'"*').join(' AND ');
     return this.db.prepare(`SELECT m.*,s.title,s.cwd FROM message_search f JOIN messages m ON m.id=f.id JOIN sessions s ON s.id=m.session_id WHERE message_search MATCH ? ORDER BY rank LIMIT 100`).all(match);}
-  addMemory(text,{scope='project',cwd='',state='active',source=''}={}){
-    text=text.trim();if(!text||text.length>3000)throw Error('Un souvenir doit contenir entre 1 et 3000 caractères.');
-    if(!['personal','project'].includes(scope)||!['active','pending'].includes(state))throw Error('Type de mémoire invalide.');
-    if(scope==='personal')cwd='';
-    const old=this.db.prepare('SELECT id FROM memories WHERE text=? AND scope=? AND cwd=?').get(text,scope,cwd);if(old)return old.id;
-    const id=randomUUID();this.db.prepare('INSERT INTO memories VALUES(?,?,?,?,?,?,?)').run(id,scope,cwd,text,state,source,Date.now());return id;
+  memoryMode() {
+    return this.get('memoryMode') === 'review' ? 'review' : 'auto';
   }
+
+  addMemory(text, options) {
+    return this.saveMemory(text, options).id;
+  }
+
+  saveMemory(text, { scope = 'project', cwd = '', state = 'active', source = '' } = {}) {
+    if (!this.#transactionActive) {
+      return this.transaction(() => this.saveMemory(text, { scope, cwd, state, source }));
+    }
+    text = text.trim();
+    if (!text || text.length > 3000) throw Error('A memory must be between 1 and 3000 characters.');
+    if (!['personal', 'project'].includes(scope) || !['active', 'pending'].includes(state)) {
+      throw Error('Invalid memory scope or state.');
+    }
+    if (scope === 'personal') cwd = '';
+    const key = memoryKey(text);
+    const id = randomUUID();
+    const inserted = this.db.prepare(`INSERT INTO memories (id, scope, cwd, text, state, source, created)
+      SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+        SELECT 1 FROM memories WHERE scope = ? AND cwd = ? AND memory_key(text) = ?
+      ) RETURNING id`).get(id, scope, cwd, text, state, source, Date.now(), scope, cwd, key);
+    if (inserted) return { id, changed: true };
+    const existing = this.db.prepare(`SELECT id, state FROM memories
+      WHERE scope = ? AND cwd = ? AND memory_key(text) = ?
+      ORDER BY (state = 'active') DESC, created, rowid LIMIT 1`).get(scope, cwd, key);
+    if (state === 'active' && existing.state === 'pending') {
+      const { changes } = this.db.prepare("UPDATE memories SET state = 'active' WHERE id = ? AND state = 'pending'").run(existing.id);
+      return { id: existing.id, changed: Boolean(changes) };
+    }
+    return { id: existing.id, changed: false };
+  }
+
   memories(cwd,{pending=false}={}){return this.db.prepare("SELECT * FROM memories WHERE state=? AND (scope='personal' OR cwd=?) ORDER BY created DESC,rowid DESC").all(pending?'pending':'active',cwd);}
   memory(id){return this.db.prepare('SELECT * FROM memories WHERE id=?').get(id);}
   approve(id){this.db.prepare("UPDATE memories SET state='active' WHERE id=?").run(id);}
-  editMemory(id,text){if(!text.trim()||text.length>3000)throw Error('Souvenir invalide.');this.db.prepare('UPDATE memories SET text=? WHERE id=?').run(text.trim(),id);}
+  editMemory(id, text) {
+    text = text.trim();
+    if (!text || text.length > 3000) throw Error('A memory must be between 1 and 3000 characters.');
+    const { changes } = this.db.prepare(`UPDATE memories AS current SET text = ?
+      WHERE id = ? AND NOT EXISTS (
+        SELECT 1 FROM memories AS other WHERE other.id <> current.id
+          AND other.scope = current.scope AND other.cwd = current.cwd AND memory_key(other.text) = ?
+      )`).run(text, id, memoryKey(text));
+    if (!changes && this.memory(id)) throw Error('A memory with that wording already exists in this scope.');
+  }
   forget(id){this.db.prepare('DELETE FROM memories WHERE id=?').run(id);}
+  saveProjectDocument(cwd, id, document, source) {
+    const { pages, text, ...metadata } = document;
+    this.db.prepare(`INSERT INTO project_documents VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET source=excluded.source,updated=excluded.updated`)
+      .run(id, cwd, JSON.stringify({ ...metadata, pageCount: pages.length }), source, Date.now());
+    const insert = this.db.prepare('INSERT OR IGNORE INTO project_document_pages(document_id,page,text) VALUES(?,?,?)');
+    pages.forEach((page, index) => { if (page) insert.run(id, index + 1, page); });
+  }
+
+  projectDocumentContext(cwd, query, recentSources) {
+    const words = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [])].slice(0, 16);
+    const match = words.map(word => `"${word}"`).join(' OR ');
+    const rows = match ? this.db.prepare(`SELECT d.id,d.data,p.page,
+      substr(snippet(project_document_search,0,'','',' … ',75),1,1800) AS text
+      FROM project_document_search JOIN project_document_pages p ON p.id=project_document_search.rowid
+      JOIN project_documents d ON d.id=p.document_id
+      WHERE project_document_search MATCH ? AND d.cwd=? ORDER BY rank LIMIT 6`).all(match, cwd) : [];
+    if (!rows.length) {
+      const documents = this.projectDocuments(cwd);
+      const named = documents.find(doc => words.some(word => word !== 'rapport' && word !== 'report' &&
+        doc.name.toLowerCase().includes(word)));
+      const generic = /\b(?:pdf|rapport|report|document|annexe|appendix)\b/i.test(query);
+      const recent = named || documents.find(doc => recentSources.includes(doc.source)) || (generic && documents[0]);
+      if (recent) rows.push(...this.db.prepare(`SELECT d.id,d.data,p.page,substr(p.text,1,1800) AS text
+        FROM project_document_pages p JOIN project_documents d ON d.id=p.document_id
+        WHERE d.id=? ORDER BY p.page LIMIT 3`).all(recent.id));
+    }
+    return rows.map(({ id, data, page, text }) => ({ id, name: JSON.parse(data).name, page, text }));
+  }
+
+  projectDocumentPages(cwd, id, first, last) {
+    return this.db.prepare(`SELECT p.page,substr(p.text,1,24000) AS text
+      FROM project_document_pages p JOIN project_documents d ON d.id=p.document_id
+      WHERE d.cwd=? AND d.id=? AND p.page BETWEEN ? AND ? ORDER BY p.page`).all(cwd, id, first, last);
+  }
+
+  projectDocuments(cwd) {
+    return this.db.prepare('SELECT id,data,source FROM project_documents WHERE cwd=? ORDER BY updated DESC,rowid DESC LIMIT 100')
+      .all(cwd).map(row => ({ id: row.id, source: row.source, ...JSON.parse(row.data) }));
+  }
+
+  forgetProjectDocument(cwd, id) {
+    return Boolean(this.db.prepare('DELETE FROM project_documents WHERE cwd=? AND id=?').run(cwd, id).changes);
+  }
+
   cards(cwd){return this.db.prepare("SELECT * FROM cards WHERE cwd='' OR cwd=? ORDER BY rowid DESC").all(cwd);}
   card(id){return this.db.prepare('SELECT * FROM cards WHERE id=?').get(id);}
   saveCard({id=randomUUID(),title,keywords='',text,cwd='',enabled=1}){
@@ -103,6 +211,7 @@ export class Store {
   deleteCard(id){this.db.prepare('DELETE FROM cards WHERE id=?').run(id);}
   transaction(action) {
     this.db.exec('BEGIN IMMEDIATE');
+    this.#transactionActive = true;
     try {
       const result = action();
       this.db.exec('COMMIT');
@@ -110,6 +219,8 @@ export class Store {
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
+    } finally {
+      this.#transactionActive = false;
     }
   }
   lorebooks(cwd) {

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { codexComposerReady, createCodexVoice, lastCodexReply } from '../src/codex-voice.mjs';
+import { codexComposerReady, codexNeedsInput, createCodexVoice, lastCodexReply } from '../src/codex-voice.mjs';
 
 test('voice opens the matching favorite, previews a dictated message, confirms and reads from that specific tab', async () => {
   const tab = { id: '@2', pane: '%4', name: 'Codex', directory: '/work/Echo' };
@@ -51,4 +51,42 @@ test('reads final Codex responses and ignores commentary, and detects an empty c
   const comment = { type: 'response_item', payload: { phase: 'commentary', role: 'assistant', content: [{ text: 'Thinking' }] } };
   writeFileSync(file, [reply, comment].map(item => JSON.stringify(item)).join('\n') + '\n{"incomplete"');
   assert.equal(lastCodexReply(file), 'Exact answer');
+});
+
+test('Codex attention distinguishes input controls from conversation text', () => {
+  assert.equal(codexNeedsInput('Which option?\n› 1. First\n  2. None of the above\nenter to submit all'), 'question');
+  assert.equal(codexNeedsInput('Should I proceed?\n\n› Tell Codex what to do\n? for shortcuts'), undefined);
+  assert.equal(codexNeedsInput('Would you like to run the following command?\n  1. Yes, proceed\n  2. No'), undefined);
+});
+
+test('voice identifies waiting sessions, reads their prompts and switches on request', async () => {
+  const tabs = [
+    { id: '@1', name: 'Écho', kind: 'approval' },
+    { id: '@2', name: 'Tower', kind: 'question' },
+  ];
+  const focused = [];
+  const voice = createCodexVoice({
+    tabs: () => tabs,
+    attention: () => tabs,
+    focus: tab => focused.push(tab.id),
+    readPrompt: tab => 'Prompt for ' + tab.name,
+  });
+  const ask = text => voice.handle(text, new AbortController().signal);
+  assert.match(await ask('Quelles sessions attendent une action ?'), /Écho attend une autorisation.*Tower attend une réponse/);
+  assert.match(await ask('Echo, qui a besoin de moi ?'), /Tower attend une réponse/);
+  assert.equal(await ask('Lis-moi la question de Tower'), 'Prompt for Tower');
+  assert.match(await ask('Ouvre Tower'), /Tower ouvert/);
+  assert.deepEqual(focused, ['@2']);
+  assert.equal(await ask('Oui'), undefined);
+});
+
+test('approval detection handles wrapped requests and newer choice text', () => {
+  assert.equal(codexNeedsInput('Would you like to run the following\ncommand?\n› 1. Yes, proceed\n2. No\nPress Enter to confirm or Esc to cancel'), 'approval');
+  assert.equal(codexNeedsInput('Would you like to send input to terminal 4?\n› Yes, just this once\nNo\n↵ to confirm'), 'approval');
+});
+
+test('approval remains visible when a long Codex request pushes its title out of view', () => {
+  const menu = '› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel';
+  assert.equal(codexNeedsInput('…\n' + menu), 'approval');
+  assert.equal(codexNeedsInput(menu + '\n\n› Ask Codex anything\n? for shortcuts'), undefined);
 });

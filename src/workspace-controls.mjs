@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -41,4 +42,17 @@ export const tmuxDirectory = cwd => tmuxArgument(cwd.replaceAll('#', '##'));
 export function workspaceTabArgs(mode, directory, base = process.cwd()) {
   const { title, command } = tabs[mode];
   return ['-c', tmuxDirectory(workspaceDirectory(directory, base)), '-n', title, ...command];
+}
+
+export function clearEchoCopyMode(socket, dock) {
+  if (!socket || !dock) return;
+  const run = (...args) => spawnSync('tmux', ['-L', socket, ...args], { encoding: 'utf8' });
+  const panes = run('list-panes', '-s', '-t', 'echo:', '-F', '#{pane_id}\t#{pane_mode}\t#{pane_start_command}');
+  if (panes.status !== 0) return;
+  for (const line of panes.stdout.split('\n')) {
+    const [pane, mode, command] = line.split('\t');
+    if (mode === 'copy-mode' && command.includes(dock) && command.includes('attach-session')) {
+      run('send-keys', '-t', pane, '-X', 'cancel');
+    }
+  }
 }

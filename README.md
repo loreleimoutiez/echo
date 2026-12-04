@@ -6,7 +6,7 @@ Give Echo a personality and talk about whatever is on your mind, at work or outs
 
 ## What can I use Echo for?
 
-- **Pick up a conversation later.** Talk about a hobby, an idea, or how your day went. If you want Echo to remember a lasting preference or interest, save it or approve a suggestion.
+- **Pick up a conversation later.** Talk about a hobby, an idea, or how your day went. If you want Echo to remember a lasting preference or interest, save it explicitly or let Echo save it automatically. You can review, edit, or remove it later.
 - **Keep project context handy.** Give Echo a project brief and reference notes so it can help you think through an idea without needing the same background every time.
 - **Move from a conversation to a task.** Ask Echo to draft a brief, review it, then send it to a new Codex tab in the directory you choose.
 - **Keep your terminals together.** Open shells or regular Codex sessions next to Echo and switch between them without closing the conversation.
@@ -22,6 +22,8 @@ cd echo
 ```
 
 The installer runs `npm ci`, adds the `echo-tui` command to `~/.local/bin`, and puts **Echo** in your application menu. It works without `sudo`. Open **Echo** from the menu or run `echo-tui` from the directory you want to use. If the command is missing from your PATH, run `~/.local/bin/echo-tui`.
+
+On the first interactive install, Echo offers to add a shortcut to your desktop if it finds a desktop folder. Run `./install.sh --desktop` to add it explicitly, or `./install.sh --no-desktop` to skip it.
 
 Keep the source checkout in place. See the [installation guide](docs/guide.md#install-and-update) for updates and launching directly from the checkout.
 
@@ -54,9 +56,9 @@ When you return to that directory later, ask “What did we decide about storage
 
 - Click the tabs in the top tmux bar to switch between Echo, Shell, and Codex. In Echo, click **Workspace** or press **F5** to open the launcher. Pick **Echo** or **Shell**, then enter a folder or press Enter to use the current one. Run `codex` from a shell or use **Ctrl-b Shift-c** for a dedicated Codex tab. Shell and Codex tabs keep the main Echo conversation visible in a side panel.
 - Click **Settings** or press **F6** to view or change your persona, review memories and proposals, and preview, activate, or export lorebooks. See the [customization controls](docs/guide.md#personality-and-lorebooks).
-- In **Settings → Theme**, choose from 25 color pairs, swap its main colors with **Invert colors**, or set a custom accent.
+- In **Settings → Theme**, choose from 26 color pairs, swap its main colors with **Invert colors**, or set a custom accent.
 - Add a path directly from **Workspace → Favorites → Add folder favorite**. Click **Workspace → Leave Echo** and reopen Echo to return to your live tabs. After a machine restart, Echo reopens the last workspace from disk and resumes Codex chats when their session IDs are available.
-- Click the system summary or open **Workspace → System** to see disk and RAM usage, available CPU and GPU temperatures, and provider quotas.
+- **Settings → Display** shows or hides the system summary and provider quotas. Both are off by default. Open **Workspace → System** to see disk and RAM usage, available CPU and GPU temperatures, and provider quotas.
 - Choose **Settings → Reset conversations** or type `/reset-conversations`. Read the warning, then type exactly `RESET CONVERSATIONS` and press Enter. Escape or **Cancel** keeps your data. The reset clears Echo transcripts, summaries, and conversation metadata across all directories in the current Echo data store. It keeps persona, settings, profile, scoped memories, project vision, reference cards, lorebooks, and native Codex sessions.
 - Scroll the chat with the mouse wheel or **Page Up / Page Down**. Drag to copy a passage or use `/copy` for the latest reply. If a request fails, choose **Retry** or **Edit message**. **F1** opens help.
 - With [voice configured](docs/guide.md#voice-playback), use **F2** to dictate and review, **F4** to dictate and send, or **F3** for a simulated call. Use `/voice` to toggle automatic playback.
@@ -77,8 +79,13 @@ ECHO_CHAT_API_KEY=your-provider-api-key
 
 The selected provider receives your message and relevant context. Echo keeps its personality and memory locally. Native Codex tabs and `/handoff` continue to use Codex. For endpoint options, quotas, and how to switch back, see the [model setup guide](docs/guide.md#choose-a-conversation-model).
 
+## Landing page preview
+
+Run `node site/server.mjs` from the checkout and open [the local preview](http://127.0.0.1:4173/). English is available at `/` and French at `/fr`. The server binds to loopback and serves only the landing page and its assets. Set `ECHO_SITE_PORT` to change the preview port.
+
 ## User guide
 
+- [Save a daily handover from your Codex tabs](docs/guide.md#save-an-end-of-day-recap)
 - [Workspace, named favorites, and session restoration](docs/guide.md#use-the-workspace)
 - [Memory and project context](docs/guide.md#keep-and-review-memories)
 - [Import a personality or lorebook](docs/guide.md#personality-and-lorebooks)

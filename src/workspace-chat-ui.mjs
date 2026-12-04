@@ -2,8 +2,8 @@ import blessed from 'blessed';
 import { rippleHeight, rippleWidth, voiceRipple } from './voice-ripple.mjs';
 import { highlightCodeBlocks } from './code-highlight.mjs';
 import { terminalPaste } from './terminal-paste.mjs';
-import { systemDashboard } from './system-info.mjs';
-import { buttonColors, defaultTheme, indexedColor, themeLabel, themes } from './theme.mjs';
+import { systemDashboard, temperatureBackground } from './system-info.mjs';
+import { buttonColors, contrastText, defaultTheme, indexedColor, themeLabel, themes } from './theme.mjs';
 import { maxVoiceVolume, resetInstruction, resetWarning } from './workspace-controls.mjs';
 
 const { canvas: defaultCanvas, panel, text, accent: mint, secondary: blue, muted } = themes[defaultTheme];
@@ -11,6 +11,29 @@ const clean = value => String(value).toWellFormed()
   .replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 const width = blessed.unicode.strWidth;
 const segmenter = new Intl.Segmenter();
+
+function highlightTemperatures(text) {
+  return text.replace(/\b((CPU|GPU)(?: temperature:)? )((-?\d+)°C?)(?=\s|$)/g,
+    (match, label, component, reading, degrees) => {
+      const background = temperatureBackground(component, Number(degrees));
+      if (!background) return match;
+      const foreground = contrastText(background);
+      return `${label}\x1b[1;38;5;${indexedColor(foreground)};48;5;${indexedColor(background)}m${reading}\x1b[0m`;
+    });
+}
+
+const settingsDescriptions = {
+  Personality: 'Choose how Echo speaks and works with you.',
+  Memory: 'Review what Echo remembers and decide how new memories are saved.',
+  Lorebooks: 'Import and organize reference material Echo can use when it is relevant.',
+  Theme: 'Change the terminal colors or invert the current theme.',
+  Voice: 'Control spoken replies, the startup greeting, volume and the Codex completion sound.',
+  reset: 'Clear chat history while keeping memories and settings.',
+  'Discord activity': 'Choose whether to display Echo activity in Discord.',
+  Display: 'Choose which system measurements and provider quotas are visible while you work.',
+  'display-system': 'Show disk, memory and temperatures below the chat header.',
+  'display-quotas': 'Show Codex, OpenRouter and ElevenLabs usage in the top bar.',
+};
 
 const settingsMenus = {
   Settings: [
@@ -21,6 +44,11 @@ const settingsMenus = {
     ['Voice', 'Voice'],
     ['Reset conversations', 'reset'],
     ['Discord activity', 'Discord activity'],
+    ['Display', 'Display'],
+  ],
+  Display: [
+    ['System summary', 'display-system'],
+    ['Usage quotas', 'display-quotas'],
   ],
   'Discord activity': [
     ['View current activity', 'discord'],
@@ -42,6 +70,8 @@ const settingsMenus = {
     ['Export JSON', 'persona-export', 'New .json file path'],
   ],
   Voice: [
+    ['Toggle voice playback', 'voice-playback'],
+    ['Toggle Codex completion chime', 'codex-chime'],
     ['Playback volume', 'Playback volume'],
     ['Startup greeting', 'welcome-voice'],
     ['Generate ElevenLabs greeting', 'welcome-generate'],
@@ -57,14 +87,21 @@ const settingsMenus = {
     ['100%', 'volume', undefined, '100'],
     ['150%', 'volume', undefined, '150'],
     ['200%', 'volume', undefined, '200'],
+    ['250%', 'volume', undefined, '250'],
     [`${maxVoiceVolume}%`, 'volume', undefined, String(maxVoiceVolume)],
     ['Custom volume', 'volume', `Enter a volume from 0 to ${maxVoiceVolume}.`],
   ],
   Memory: [
     ['Review memories', 'Review memories'],
     ['Context used', 'Context used'],
+    ['Memory saving', 'Memory saving'],
     ['Add project memory', 'remember', 'Memory text for this project'],
     ['Add personal memory', 'personal', 'Memory text for all projects'],
+  ],
+  'Memory saving': [
+    ['View current mode', 'memory-mode'],
+    ['Save automatically', 'memory-mode', undefined, 'auto'],
+    ['Review before saving', 'memory-mode', undefined, 'review'],
   ],
   Lorebooks: [
     ['Review lorebooks', 'lorebooks'],
@@ -78,7 +115,7 @@ const settingsMenus = {
   ],
 };
 
-export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shutdown, voice, copyText, launch, workspaceTabs, leaveWorkspace, tabAction, favoritePaths, toggleFavorite, favoriteSessions, workspacePresets, saveWorkspacePreset, removeWorkspacePreset, saveSessionFavorite, removeSessionFavorite, openSessionFavorite, reset, settings, overview, theme, workspaceBackground, memories, contextUsed, watchTabs, watchPreview, watchPrepare, watchPaste, watchSummary, watchHasRequest, watchAttach, watchPending, watchClear, welcomeGenerate }) {
+export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shutdown, voice, copyText, playbackState, canPlay, voiceButton, dailyRecap, documentLabel, launch, workspaceTabs, leaveWorkspace, tabAction, favoritePaths, toggleFavorite, favoriteSessions, workspacePresets, saveWorkspacePreset, removeWorkspacePreset, saveSessionFavorite, removeSessionFavorite, openSessionFavorite, reset, settings, overview, theme, workspaceBackground, memories, contextUsed, watchTabs, watchPreview, watchPrepare, watchPaste, watchSummary, watchHasRequest, watchAttach, watchPending, watchClear, welcomeGenerate }) {
   const input = process.stdin;
   const previousListeners = new Set(input.listeners('data'));
   const screen = blessed.screen({ input, fullUnicode: true, resizeTimeout: 0 });
@@ -135,11 +172,13 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     content: ' Escape / Cancel', style: { fg: text, bg: panel },
   });
   const actions = [
-    ['Echo', 'assistant'], ['Shell', 'shell'], ['Favorites', 'session-favorites'],
+    ['New Echo tab', 'assistant'], ['Shell', 'shell'], ['Favorites', 'session-favorites'],
     ['Watch', 'watch'], ['System', 'system'],
     ...(leaveWorkspace ? [['Leave Echo', 'leave']] : []),
+    ...(dailyRecap ? [['End-of-day recap', 'recap']] : []),
   ];
   let dialog;
+  let recapController;
   let watchItems;
   let watchTab;
   let watchPreviewTitle;
@@ -308,8 +347,34 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     return settingsMenus[settingsMenu];
   }
 
+  function memoryActions() {
+    const row = settingsMenu === 'Review memories' && memoryRows[selection];
+    if (!row || settingsPrompt || settingsResult) return [];
+    return [
+      ...(row.state === 'pending' ? [['Approve', 'a', 'accept']] : []),
+      ['Edit', 'e', 'edit'],
+      [row.state === 'pending' ? 'Reject' : 'Remove', 'r', 'forget'],
+    ];
+  }
+
+  function memoryActionLabel(label, key) {
+    return screen.width >= 55 ? `[ ${label} (${key.toUpperCase()}) ]` : `[${label}]`;
+  }
+
+  function reviewMemoryAction(action) {
+    reviewedMemory = memoryRows[selection];
+    memoryMenu = settingsMenu;
+    openSettings('Memory details');
+    return chooseSetting(settingsItems().findIndex(([, name]) => name === action));
+  }
+
   function settingLabel([label, action]) {
-    return action === 'theme-invert' ? label + (palette.inverted ? ': on' : ': off') : label;
+    if (action === 'theme-invert') return label + (palette.inverted ? ': on' : ': off');
+    if (action === 'display-system' || action === 'display-quotas') {
+      const shown = action === 'display-system' ? currentOverview?.showSystem : currentOverview?.showQuotas;
+      return label + (shown ? ': on' : ': off');
+    }
+    return label;
   }
 
   function menuButton(label, selected, hovered) {
@@ -338,9 +403,10 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     const [label, action, tab] = item;
     if (!tab) {
       const description = {
-        assistant: 'Open a dedicated Echo conversation in a folder.',
+        assistant: 'Open a dedicated Echo conversation in a folder, as a new tab in this workspace. The desktop shortcut opens or returns to the workspace itself.',
         shell: 'Open a shell in a folder.',
         leave: 'Close the interface and keep all tabs running.',
+        recap: 'Collect short Codex updates and save a handover in this Echo chat.',
         system: 'See disk space, memory, and temperatures.',
         watch: 'Share a summary or excerpt from a Codex tab.',
         'session-favorites': 'Manage saved folders, sessions, and named workspaces.',
@@ -374,6 +440,23 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     draw();
   }
 
+  function setControlContent(content, wrap = true) {
+    const modeChanged = control.wrap !== wrap;
+    control.wrap = wrap;
+    // Blessed parses immediately and caches by width and text, independently of wrap.
+    if (modeChanged && control.getContent() === content) control.setContent('');
+    control.setContent(content);
+  }
+
+  function playbackButtons() {
+    switch (playbackState?.()) {
+      case 'playing': return [['Pause', 'pause'], ['Stop', 'stop']];
+      case 'paused': return [['Resume', 'resume'], ['Stop', 'stop']];
+      case 'loading': return [['Stop', 'stop']];
+      default: return canPlay?.() ? [['Play', 'play']] : [];
+    }
+  }
+
   function draw() {
     if (closed || suspended) return;
     applyTheme();
@@ -383,7 +466,10 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     settingsButton.hidden = !settings || rows < 4 || columns < 9 || (!workspace.hidden && columns < 20);
     settingsButton.left = workspace.hidden ? '100%-9' : '100%-20';
     header.right = (workspace.hidden ? 0 : 11) + (settingsButton.hidden ? 0 : 9);
-    overviewBar.hidden = !currentOverview || rows < 9 || Boolean(dialog);
+    const folder = clean(cwd).replace(/[\n\t]/g, ' ').split('/').filter(Boolean).at(-1) || '/';
+    header.setContent(' ' + (dialog === 'settings' ? 'Settings' + (settingsMenu === 'Settings' ? '' : ' / ' + settingsMenu)
+      : dialog === 'workspace' ? 'Workspace' : folder.toLowerCase() === 'echo' ? 'Echo' : 'Echo  ·  ' + folder));
+    overviewBar.hidden = !currentOverview?.showSystem || rows < 9 || Boolean(dialog) || !help.hidden;
     if (currentOverview) {
       const profile = clean(`Profile: ${currentOverview.profile}`).replace(/[\n\t]/g, ' ');
       const full = '  ' + profile + '  ·  ' + clean(currentOverview.summary);
@@ -397,15 +483,17 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       const lines = width(full) <= columns ? [full]
         : rows >= 12 ? ['  ' + profile, ...metrics] : [compact];
       overviewBar.height = lines.length;
-      overviewBar.setContent(lines.join('\n'));
+      overviewBar.setContent(highlightTemperatures(lines.join('\n')));
     }
     status.hidden = rows < 5;
     shortcuts.hidden = rows < 3;
-    transcript.top = rows >= 9 ? 1 + (overviewBar.hidden ? 1 : overviewBar.height) : rows >= 4 ? 1 : 0;
+    transcript.top = rows >= 9 ? 1 + (overviewBar.hidden ? 0 : overviewBar.height) : rows >= 4 ? 1 : 0;
     ripple.hidden = !playing || Boolean(dialog) || !help.hidden || rows < 18 || columns < rippleWidth + 2;
     transcript.bottom = (rows >= 9 ? 4 : rows >= 5 ? 3 : 2) + (ripple.hidden ? 0 : rippleHeight);
     if (!ripple.hidden) ripple.setContent(voiceRipple(performance.now() - rippleStarted, palette));
-    transcript.hidden = rows <= 2;
+    transcript.hidden = rows <= 2 || Boolean(dialog) || !help.hidden;
+    composer.hidden = Boolean(dialog) || !help.hidden;
+    status.hidden ||= Boolean(dialog) || !help.hidden;
     transcript.left = columns >= 30 ? 2 : 0;
     transcript.right = columns >= 30 ? 1 : 0;
     composer.bottom = rows >= 5 ? 2 : rows >= 3 ? 1 : 0;
@@ -432,7 +520,13 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     const after = visibleDraft.slice(cursor);
     const cursorText = cursorCells > cells ? ' ' : next;
     composer.setContent(prefix + left + '\x1b[7m' + cursorText + '\x1b[27m' + after.slice(next.length));
-    status.setContent(' ' + (voiceActivity || (playing ? 'Playing voice' : activity))
+    const attachedFile = documentLabel?.();
+    const audioStatus = playbackState?.();
+    const buttons = playbackButtons().map(([label]) => `[ ${label} ]`).join(' ');
+    status.setContent(' ' + (buttons ? buttons + '  ' : '')
+      + (audioStatus === 'paused' ? 'Voice paused' : voiceActivity ||
+        (audioStatus === 'loading' ? 'Preparing voice…' : playing ? 'Playing voice' : activity))
+      + (attachedFile ? '  ·  PDF: ' + clean(attachedFile).replace(/\s+/g, ' ') : '')
       + (following ? '' : '  ·  Viewing earlier messages'));
     const hints = columns >= 90
       ? ' F1 Help   F2 Mic   F3 Call   F4 Dictate & send   F5 Workspace   F6 Settings'
@@ -446,31 +540,34 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     const workspaceMenu = dialog === 'workspace';
     const tabMenu = dialog === 'tab-detail';
     workspaceSplit = workspaceMenu && columns >= 64;
+    const settingDescription = menu ? settingsDescriptions[settingsItems()[selection]?.[1]] : undefined;
+    const split = workspaceSplit || (Boolean(settingDescription) && columns >= 64);
     const leftWidth = Math.min(36, Math.floor(columns * 0.46));
-    workspaceDetail.hidden = !workspaceSplit;
+    workspaceDetail.hidden = !split;
     workspaceDetail.top = header.hidden ? 0 : 1;
     workspaceDetail.left = leftWidth + 1;
-    control.right = workspaceSplit ? columns - leftWidth : 0;
-    const footer = inSettings || editing || dialog === 'system' || workspaceMenu || tabMenu || dialog === 'tab-close' || dialog === 'watch-preview';
+    control.right = split ? columns - leftWidth : 0;
+    canvas.style.bg = dialog ? indexedColor(palette.panel) : canvas.style.bg;
+    const footer = inSettings || editing || dialog === 'recap' || dialog === 'system' || workspaceMenu || tabMenu || dialog === 'tab-close' || dialog === 'watch-preview';
     control.hidden = !dialog;
     control.top = header.hidden ? 0 : 1;
     control.bottom = footer ? Math.min(editing ? 2 : 1, rows - 1) : 0;
-    control.wrap = !menu && !workspaceMenu;
     if (workspaceMenu) {
       const capacity = Math.max(1, rows - control.top - control.bottom);
-      const offset = Math.max(0, selection - capacity + 1, Math.min(selection, control.getScroll()));
+      const selectedRow = selection + Number(selection >= actions.length);
+      const offset = Math.max(0, selectedRow - capacity + 1, Math.min(selectedRow, control.getScroll()));
       const buttons = workspaceItems.map(([label, , tab], index) => {
         const limit = (workspaceSplit ? leftWidth : columns) - (tab ? 6 : 9);
         let visible = clean(label).replace(/\s+/g, ' ');
         if (width(visible) > limit) visible = Array.from(visible).slice(0, Math.max(1, limit - 1)).join('') + '…';
         return menuButton(visible, index === selection, index === workspaceHover) + (tab ? '' : '  ' + (index + 1));
       });
-      control.setContent(buttons.join('\n'));
+      if (workspaceItems.length > actions.length) buttons.splice(actions.length, 0, '  \x1b[1mOpen tabs\x1b[0m');
+      setControlContent(buttons.join('\n'), false);
       if (workspaceSplit) workspaceDetail.setContent(workspaceDetails(workspaceItems[selection]));
       control.setScroll(offset);
     }
     if (dialog === 'directory') {
-      control.wrap = false;
       const capacity = Math.max(0, rows - control.top - control.bottom - 4);
       favoriteOffset = Math.max(0, favoriteIndex - capacity + 1, Math.min(favoriteOffset, favoriteIndex));
       const entries = folderFavorites.slice(favoriteOffset, favoriteOffset + capacity).map((folder, index) => {
@@ -478,17 +575,17 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
         const visible = width(label) > columns - 6 ? '…' + label.slice(-Math.max(1, columns - 7)) : label;
         return menuButton(visible, favoriteOffset + index === favoriteIndex, false);
       });
-      control.setContent(`Open ${launchAction[0]} in which folder?\n`
+      setControlContent(`Open ${launchAction[1] === 'assistant' ? 'Echo' : launchAction[0]} in which folder?\n`
         + (directoryNotice ? clean(directoryNotice).replace(/\s+/g, ' ') : 'Enter opens the tab. Blank uses current folder.')
-        + '\n' + clean(cwd).replace(/\s+/g, ' ') + '\nFavorites' + (entries.length ? '\n' + entries.join('\n') : ''));
+        + '\n' + clean(cwd).replace(/\s+/g, ' ') + '\nFavorites' + (entries.length ? '\n' + entries.join('\n') : ''), false);
       control.setScroll(0);
     }
-    if (tabMenu) control.setContent(workspaceDetails([tabDetail.index + ' · ' + tabDetail.name, 'tab', tabDetail]));
+    if (tabMenu) setControlContent(workspaceDetails([tabDetail.index + ' · ' + tabDetail.name, 'tab', tabDetail]));
     if (dialog === 'system' && currentOverview?.info) {
       const offset = control.getScroll();
       const quotas = currentOverview.quotas?.length
         ? '\n\nUsage quotas\n' + currentOverview.quotas.join('\n') : '';
-      control.setContent('System\n\n' + systemDashboard(currentOverview.info, columns) + quotas);
+      setControlContent('System\n\n' + highlightTemperatures(systemDashboard(currentOverview.info, columns)) + quotas);
       control.setScroll(offset);
     }
     if (menu) {
@@ -496,21 +593,26 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       const items = settingsItems();
       settingsScroll = Math.max(0, selection - capacity + 1,
         Math.min(selection, settingsScroll, items.length - capacity));
-      control.setContent(items.slice(settingsScroll, settingsScroll + capacity).map((item, index) =>
-        settingButton(item, index + settingsScroll, columns)).join('\n'));
+      setControlContent(items.slice(settingsScroll, settingsScroll + capacity).map((item, index) =>
+        settingButton(item, index + settingsScroll, split ? leftWidth : columns)).join('\n'), false);
+      if (split) workspaceDetail.setContent(clean(settingLabel(items[selection])) + '\n\n' + settingDescription);
       control.setScroll(0);
     }
     controlField.hidden = !editing || rows < 2;
     controlField.bottom = rows >= 3 ? 1 : 0;
     controlField.setContent(Array.from(field.replace(/\s/g, ' ')).slice(-Math.max(1, columns - 1)).join('') + '▏');
     cancel.hidden = !footer || rows < (editing ? 3 : 2);
+    const reviewActions = menu ? memoryActions() : [];
+    const reviewHints = reviewActions.map(([label, key]) => memoryActionLabel(label, key)).join(' ');
     cancel.setContent(inSettings
       ? (watchPasteReady ? '[ Back ] [ Paste request ]' : editing ? 'Esc Back · Enter Apply' : menu ? '[ Back ]  ' + (settingsMenu === 'Theme'
         ? (settingsFeedback || themeLabel(palette.name) + (palette.inverted ? ' · Inverted' : ' · Active'))
-        : (settingsFeedback || '↑/↓ · Enter')) : 'Esc Back · ↑/↓ Scroll')
+        : ([reviewHints, settingsFeedback].filter(Boolean).join('  ') || (!split && settingDescription) || '↑/↓ · Enter')) : 'Esc Back · ↑/↓ Scroll')
+      : dialog === 'recap' ? '[ Cancel ]  Esc'
       : dialog === 'watch-preview' ? '[ Back ] [ Attach ] [ Edit ]'
       : workspaceSplit && workspaceItems[selection]?.[2] ? tabHints(workspaceItems[selection][2])
-      : workspaceMenu ? `[ Back ]  ↑/↓ · Enter · 1–${actions.length}`
+      : workspaceMenu ? `[ Back ]  ${!workspaceSplit && workspaceItems[selection] && !workspaceItems[selection][2]
+        ? workspaceDetails(workspaceItems[selection]).split('\n\n')[1] : `↑/↓ · Enter · 1–${actions.length}`}`
       : tabMenu ? tabHints(tabDetail)
       : dialog === 'tab-close' ? '[ Back ] [ Confirm close ]'
       : dialog === 'directory' ? '[ Back ] [ ☆ Save/remove folder ]'
@@ -559,14 +661,44 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       favoriteOffset = 0;
       directoryNotice = '';
     }
-    control.wrap = true;
-    control.setContent(kind === 'reset' ? resetWarning + '\n\n' + resetInstruction
+    setControlContent(kind === 'reset' ? resetWarning + '\n\n' + resetInstruction
       : kind === 'favorite-session' ? favoritePrompt()
       : kind === 'tab-close' ? 'Close tab ' + clean(tabDetail.name) + '? Its running processes will stop.\n\nPress Enter to confirm.'
         : kind === 'system' ? clean('System\n\n' + (currentOverview?.details ?? 'Unavailable'))
         : '');
     control.setScroll(0);
     draw();
+  }
+
+  function startDailyRecap() {
+    if (recapController || busy || voice?.active) {
+      dialog = undefined;
+      append(recapController ? 'An end-of-day recap is already running.' : 'Wait for the current Echo turn to finish.');
+      return;
+    }
+    const controller = new AbortController();
+    recapController = controller;
+    openControl('recap');
+    const progress = (remaining, total) => {
+      if (closed || controller.signal.aborted || dialog !== 'recap') return;
+      setControlContent(remaining > 0
+        ? `Waiting for ${remaining} of ${total} Codex tabs…\n\nKeep Echo open until the recap is saved.`
+        : 'Preparing the recap…');
+      draw();
+    };
+    setControlContent('Requesting recaps from Codex…');
+    draw();
+    void dailyRecap(controller.signal, progress).then(text => {
+      if (closed || controller.signal.aborted) return;
+      if (dialog === 'recap') dialog = undefined;
+      append(text, 'assistant');
+    }, error => {
+      if (closed || controller.signal.aborted) return;
+      if (dialog === 'recap') dialog = undefined;
+      append(error.message);
+    }).finally(() => {
+      if (recapController === controller) recapController = undefined;
+    });
   }
 
   function chooseAction(index) {
@@ -579,6 +711,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       if (workspaceSplit) return draw();
       return openControl('tab-detail');
     }
+    if (action === 'recap') return startDailyRecap();
     if (action === 'system') return openControl(action);
     if (action === 'leave') {
       dialog = undefined;
@@ -646,8 +779,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       return renderEntries();
     }
     settingsResult = true;
-    control.wrap = true;
-    control.setContent(clean(lines.join('\n\n')));
+    setControlContent(clean(lines.join('\n\n')));
     control.setScroll(0);
     renderEntries();
   }
@@ -704,12 +836,12 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     if (name === 'welcome-generate') {
       settingsResult = true;
       const waiting = 'Generating the ElevenLabs greeting…';
-      control.setContent(waiting);
+      setControlContent(waiting);
       control.setScroll(0);
       draw();
       const finish = message => {
         if (closed || dialog !== 'settings' || control.getContent() !== waiting) return;
-        control.setContent(clean(message));
+        setControlContent(clean(message));
         draw();
       };
       void welcomeGenerate().then(() => finish('ElevenLabs greeting saved for the next launch.'),
@@ -732,7 +864,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
           watchPrepare(watchTab.pane);
           settingsResult = true;
           watchPasteReady = true;
-          control.setContent('Paste the summary request into the Codex composer when it is empty. Echo then focuses Codex so you can send it.');
+          setControlContent('Paste the summary request into the Codex composer when it is empty. Echo then focuses Codex so you can send it.');
           control.setScroll(0);
           return draw();
         } else {
@@ -743,7 +875,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
         }
       } catch (error) {
         settingsResult = true;
-        control.setContent(clean(error.message));
+        setControlContent(clean(error.message));
       }
       control.setScroll(0);
       return draw();
@@ -755,7 +887,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     }
     if (name === 'read-memory' || name === 'read-reference') {
       settingsResult = true;
-      control.setContent(clean(name === 'read-memory' ? reviewedMemory.text : value.title + '\n\n' + value.text));
+      setControlContent(clean(name === 'read-memory' ? reviewedMemory.text : value.title + '\n\n' + value.text));
       control.setScroll(0);
       return draw();
     }
@@ -764,8 +896,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     if (!guidance) return runSettings(name, value ?? '');
     settingsPrompt = name;
     field = settingsMenu === 'Memory details' ? clean(reviewedMemory.text) : '';
-    control.wrap = true;
-    control.setContent(guidance);
+    setControlContent(guidance);
     control.setScroll(0);
     draw();
   }
@@ -790,9 +921,10 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       if (['Saved folders', 'Saved sessions', 'Saved workspaces'].includes(settingsMenu)) return openSettings('Favorites');
       if (settingsMenu === 'Watch' || settingsMenu === 'Favorites') return openControl('workspace');
       if (settingsMenu === 'Watch tab') return openSettings('Watch');
+      if (settingsMenu === 'Display') return openSettings();
       if (settingsMenu === 'Playback volume') return openSettings('Voice');
       if (settingsMenu === 'Memory details') return openSettings(memoryMenu);
-      if (settingsMenu === 'Review memories' || settingsMenu === 'Context used') return openSettings('Memory');
+      if (['Review memories', 'Context used', 'Memory saving'].includes(settingsMenu)) return openSettings('Memory');
       if (settingsMenu !== 'Settings') return openSettings();
       dialog = undefined;
     } else if (watchPasteReady && key.full === 'enter') {
@@ -801,7 +933,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
         watchPaste(watchTab.pane);
         return waitForWatchSummary();
       } catch (error) {
-        control.setContent(clean(error.message));
+        setControlContent(clean(error.message));
         return draw();
       }
     } else if (settingsPrompt || settingsResult) {
@@ -819,7 +951,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
             saveWorkspacePreset(field.trim());
             return openSettings('Saved workspaces');
           } catch (error) {
-            control.setContent(clean(error.message));
+            setControlContent(clean(error.message));
             return draw();
           }
         }
@@ -828,10 +960,10 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
             const added = toggleFavorite(field.trim(), true);
             settingsPrompt = undefined;
             settingsResult = true;
-            control.setContent(added ? 'Folder added to favorites. Find it when you open a Shell or Echo tab.'
+            setControlContent(added ? 'Folder added to favorites. Find it when you open a Shell or Echo tab.'
               : 'This folder is already a favorite.');
           } catch (error) {
-            control.setContent(clean(error.message));
+            setControlContent(clean(error.message));
           }
           return draw();
         }
@@ -839,6 +971,8 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
           ? reviewedMemory.id + ' ' + field.trim() : field.trim());
       } else if (settingsPrompt) editField(ch, key, 32064);
     } else {
+      const action = memoryActions().find(([, shortcut]) => shortcut === ch?.toLowerCase());
+      if (action) return reviewMemoryAction(action[2]);
       const count = settingsItems().length;
       if (key.full === 'enter') return chooseSetting(selection);
       if (key.name === 'up' || key.full === 'S-tab') selection = (selection + count - 1) % count;
@@ -850,7 +984,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   function waitForWatchSummary() {
     clearTimeout(watchTimer);
     settingsResult = true;
-    control.setContent('Waiting for Codex\n\nSend the pasted request in Codex. '
+    setControlContent('Waiting for Codex\n\nSend the pasted request in Codex. '
       + 'The summary will appear here when ready.');
     control.setScroll(0);
     const deadline = Date.now() + 180000;
@@ -866,9 +1000,9 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
           watchTimer = setTimeout(check, 1000).unref();
           return;
         }
-        control.setContent('Still waiting for Codex. Go back and choose Check for summary when it is ready.');
+        setControlContent('Still waiting for Codex. Go back and choose Check for summary when it is ready.');
       } catch (error) {
-        control.setContent(clean(error.message));
+        setControlContent(clean(error.message));
       }
       control.setScroll(0);
       draw();
@@ -879,7 +1013,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
 
   function showWatchPreview() {
     dialog = 'watch-preview';
-    control.setContent(watchPreviewTitle + ' · ' + clean(watchTab.label) + '\n\n' + watchExcerpt);
+    setControlContent(watchPreviewTitle + ' · ' + clean(watchTab.label) + '\n\n' + watchExcerpt);
     control.setScroll(0);
     draw();
   }
@@ -911,7 +1045,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
         dialog = 'settings';
         settingsPrompt = 'watch-edit';
         field = watchExcerpt;
-        control.setContent('Edit context · Ctrl-U clears the field · Enter previews the result');
+        setControlContent('Edit context · Ctrl-U clears the field · Enter previews the result');
         control.setScroll(0);
         return draw();
       }
@@ -928,6 +1062,12 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       return draw();
     }
     if (key.name === 'escape' || key.full === 'C-c') {
+      if (dialog === 'recap') {
+        recapController?.abort();
+        recapController = undefined;
+        dialog = undefined;
+        return append('End-of-day recap cancelled.');
+      }
       if (dialog === 'tab-close' || dialog === 'favorite-session') return openControl('tab-detail');
       if (dialog === 'directory' || dialog === 'tab-detail') return openControl('workspace');
       dialog = undefined;
@@ -946,7 +1086,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
         return openSettings('Saved sessions');
       } catch (error) {
         sessionFavoriteNotice = error.message;
-        control.setContent(favoritePrompt());
+        setControlContent(favoritePrompt());
       }
     } else if (dialog === 'tab-close') {
       if (key.full === 'enter') return useTab('kill');
@@ -1003,6 +1143,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   function settingAt(x, y) {
     if (dialog !== 'settings' || settingsPrompt || settingsResult || y < control.top
       || y >= screen.height - control.bottom) return undefined;
+    if (!workspaceDetail.hidden && x >= workspaceDetail.left) return undefined;
     const index = y - control.top + settingsScroll;
     const item = settingsItems()[index];
     if (item?.[1] && x < width(settingLabel(item)) + 6) return index;
@@ -1010,7 +1151,9 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
 
   function actionAt(x, y) {
     if (dialog !== 'workspace' || y < control.top || y >= screen.height - control.bottom) return undefined;
-    const index = y - control.top + control.getScroll();
+    const row = y - control.top + control.getScroll();
+    if (row === actions.length) return undefined;
+    const index = row - Number(row > actions.length);
     if (workspaceSplit && x >= workspaceDetail.left - 1) return undefined;
     const action = workspaceItems[index];
     if (action && x < width(action[0]) + 6) return index;
@@ -1078,8 +1221,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
           });
           if (selected.trim()) {
             try {
-              copyText(selected);
-              activity = 'Selection copied';
+              activity = copyText(selected) ? 'Selection copied to clipboard' : 'Selection copied to tmux buffer';
             } catch (error) {
               activity = error.message;
             }
@@ -1168,12 +1310,28 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     }
     if (event.action !== 'mousedown' || event.button !== 'left') return;
     if (recoverClick(x, y)) return;
+    if (!dialog && help.hidden && !status.hidden && y === status.atop) {
+      let offset = 1;
+      for (const [label, action] of playbackButtons()) {
+        const end = offset + label.length + 4;
+        if (x >= offset && x < end) return voiceButton(action);
+        offset = end + 1;
+      }
+    }
     if (target) {
       pressed = target;
       clearTimeout(clickTimer);
       clickTimer = setTimeout(() => { pressed = undefined; draw(); }, 160).unref();
       if (target === 'settings') return openSettings();
       return openControl(target);
+    }
+    if (dialog === 'settings' && !cancel.hidden && y === screen.height - 1) {
+      let offset = 10; // "[ Back ]  "
+      for (const [label, key, action] of memoryActions()) {
+        const end = offset + width(memoryActionLabel(label, key));
+        if (offset <= x && x < end) return reviewMemoryAction(action);
+        offset = end + 1;
+      }
     }
     if (dialog === 'settings' && watchPasteReady && !cancel.hidden && y === screen.height - 1 && x >= 9 && x < 26) {
       return settingsKey('', { full: 'enter' });
@@ -1213,7 +1371,13 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       }
     }
     const setting = settingAt(x, y);
-    if (setting !== undefined) return chooseSetting(setting);
+    if (setting !== undefined) {
+      if (settingsMenu === 'Review memories' && setting !== selection) {
+        selection = setting;
+        return draw();
+      }
+      return chooseSetting(setting);
+    }
     const action = actionAt(x, y);
     if (action !== undefined) return chooseAction(action);
   });
@@ -1227,6 +1391,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   function close() {
     if (closed) return;
     closed = true;
+    recapController?.abort();
     clearImmediate(pendingDraw);
     clearTimeout(clickTimer);
     clearTimeout(watchTimer);
@@ -1242,6 +1407,11 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   screen.on('destroy', () => process.stdin.off('end', shutdown));
   screen.on('keypress', (ch, key) => {
     if (closed || suspended) return;
+    if (key.name === 'f7' || key.name === 'f8') {
+      const button = playbackButtons().find(([, action]) => key.name === 'f8' ? action === 'stop' : action !== 'stop');
+      if (button) voiceButton(button[1]);
+      return;
+    }
     if (key.name === 'f5') return openControl('workspace');
     if (settings && key.name === 'f6') return openSettings();
     if (dialog) return controlKey(ch, key);
@@ -1384,6 +1554,8 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       renderEntries();
     },
     clearConversation() {
+      recapController?.abort();
+      recapController = undefined;
       failedTurn = undefined;
       clearTimeout(watchTimer);
       entries.length = 0;
@@ -1404,12 +1576,13 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     },
     refreshOverview() {
       currentOverview = overview?.();
-      if (dialog === 'system') control.setContent(clean('System\n\n' + (currentOverview?.details ?? 'Unavailable')));
+      if (dialog === 'system') setControlContent(clean('System\n\n' + (currentOverview?.details ?? 'Unavailable')));
       draw();
     },
     recoverTurn(value) { failedTurn = value; draw(); },
     status(value) { activity = value; draw(); },
     voiceStatus(value) { voiceActivity = value; draw(); },
+    refreshPlaybackControls: draw,
     insertTranscript(value) {
       const spoken = clean(value).replace(/\s+/g, ' ').trim();
       if (!spoken) return;

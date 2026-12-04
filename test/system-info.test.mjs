@@ -3,7 +3,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { systemDashboard, systemDetails, systemInfo, systemSummary, usageBar } from '../src/system-info.mjs';
+import { contrastRatio, contrastText, indexedColor } from '../src/theme.mjs';
+import { systemDashboard, systemDetails, systemInfo, systemSummary, temperatureBackground, usageBar } from '../src/system-info.mjs';
 
 test('system information uses available RAM, the current filesystem, and recognized sensors', t => {
   const root = mkdtempSync(path.join(tmpdir(), 'echo-system-'));
@@ -49,4 +50,16 @@ test('usage meters fill in proportion to used capacity', () => {
   assert.equal(usageBar({ available: 0, total: 100 }, 4), '████  100% used');
   assert.equal(usageBar({ available: 100, total: 100 }, 4), '░░░░  0% used');
   assert.equal(usageBar(undefined), '');
+});
+
+test('temperature backgrounds change independently at each CPU and GPU boundary', () => {
+  const palette = ['#005f5f', '#ffd700', '#ff8700', '#ff5f5f'];
+  assert.deepEqual([64, 65, 80, 90].map(value => temperatureBackground('CPU', value)), palette);
+  assert.deepEqual([59, 60, 75, 85].map(value => temperatureBackground('GPU', value)), palette);
+  assert.equal(temperatureBackground('GPU', undefined), undefined);
+  const red = temperatureBackground('CPU', 90);
+  const foreground = contrastText(red);
+  assert.equal(foreground, '#000000');
+  assert.equal(indexedColor(foreground), 16);
+  assert.ok(contrastRatio(red, foreground) >= 7);
 });

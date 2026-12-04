@@ -10,10 +10,11 @@ export function available(command){return spawnSync('which',[command],{stdio:'ig
 export function audioDoctor(){return {micro:available('ffmpeg'),player:available('ffplay'),key:!!process.env.ELEVENLABS_API_KEY};}
 function processDone(child){return new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});}
 export class Audio {
-  constructor(store, { onPlayback, english = false } = {}) {
+  constructor(store, { onPlayback, onPlaybackState, english = false } = {}) {
     this.store=store;this.recording=null;this.playing=null;this.controller=null;this.generation=0;
     this.english = english;
     this.onPlayback = onPlayback;
+    this.onPlaybackState = onPlaybackState;
     this.playbackActive = false;
   }
   setPlaybackActive(active) {
@@ -21,6 +22,28 @@ export class Audio {
     this.playbackActive = active;
     this.onPlayback?.(active);
   }
+  get voiceEnabled() {
+    return this.store.get('voicePlayback') !== 'false';
+  }
+  get playbackState() {
+    return this.paused ? 'paused' : this.playing ? 'playing' : this.controller ? 'loading' : 'idle';
+  }
+
+  pausePlayback() {
+    if (this.paused || !this.playing?.kill('SIGSTOP')) return;
+    this.paused = true;
+    this.wasPlaying = this.playbackActive;
+    this.setPlaybackActive(false);
+    this.onPlaybackState?.();
+  }
+
+  resumePlayback() {
+    if (!this.paused || !this.playing?.kill('SIGCONT')) return;
+    this.paused = false;
+    this.setPlaybackActive(this.wasPlaying);
+    this.onPlaybackState?.();
+  }
+
   message(english, legacy) { return this.english ? english : legacy; }
 
   client() {
@@ -192,10 +215,11 @@ export class Audio {
   }
 
   async speak(text,{languageCode='fr'}={}){
-    if(!text.trim())return;
+    if (!this.voiceEnabled || !text.trim()) return;
     if(text.length>10000)throw Error(this.message('Voice playback supports replies up to 10,000 characters.', 'Réponse trop longue pour une lecture unique (10000 caractères maximum).'));
     this.requirePlayback();
     this.stopPlayback();const generation=this.generation;const controller=new AbortController();this.controller=controller;
+    this.onPlaybackState?.();
     let directory;
     try{
       const bytes = await this.synthesize(text, languageCode, controller.signal);
@@ -203,7 +227,7 @@ export class Audio {
       directory=await mkdtemp(path.join(tmpdir(),'echo-speech-'));const file=path.join(directory,'reply.mp3');await writeFile(file,bytes,{mode:0o600});
       if(generation!==this.generation)return;
       await this.playFile(file, generation);
-    }catch(e){if(generation===this.generation)throw e;}finally{if(generation===this.generation){this.controller=null;this.playing=null;this.setPlaybackActive(false);}if(directory)await rm(directory,{recursive:true,force:true});}
+    }catch(e){if(generation===this.generation)throw e;}finally{if(generation===this.generation){this.controller=null;this.playing=null;this.paused=false;this.setPlaybackActive(false);this.onPlaybackState?.();}if(directory)await rm(directory,{recursive:true,force:true});}
   }
   playbackVolume() {
     return parseVoiceVolume(this.store.get('voiceVolume')) ?? 100;
@@ -212,7 +236,15 @@ export class Audio {
   async playFile(file, generation) {
     const indicator = Boolean(this.onPlayback);
     const volume = this.playbackVolume();
-    const gain = volume > 100 ? ['-af', `volume=${volume / 100},alimiter=limit=0.95:level=false:latency=true`] : [];
+    const filters = volume > 100
+      ? [`volume=${Math.min(volume, 200) / 100}`, 'alimiter=limit=0.95:level=false:latency=true']
+      : [];
+    if (volume > 200) {
+      // Keep the 200% signal as the baseline and round off only the new peaks.
+      const sample = `val(ch)*${volume / 200}`;
+      filters.push(`aeval=exprs='if(lte(abs(${sample}),0.95),${sample},sgn(${sample})*(0.95+0.049*tanh((abs(${sample})-0.95)/0.049)))':c=same`);
+    }
+    const gain = filters.length ? ['-af', filters.join(',')] : [];
     const child = spawn('ffplay', [
       '-nodisp', '-autoexit', '-volume', String(Math.min(volume, 100)), ...gain,
       '-loglevel', 'error', ...(indicator ? ['-stats'] : []), file,
@@ -220,32 +252,45 @@ export class Audio {
       stdio: indicator ? ['ignore', 'ignore', 'pipe'] : 'ignore',
     });
     this.playing = child;
+    this.onPlaybackState?.();
     if (indicator) {
       // ffplay reports an audio clock after playback starts. Startup frames have no clock.
       createInterface({ input: child.stderr }).on('line', line => {
-        if (generation === this.generation && /^\s*\d+\.\d+\s+M-A:/.test(line)) this.setPlaybackActive(true);
+        if (generation === this.generation && !this.paused && /^\s*\d+\.\d+\s+M-A:/.test(line)) this.setPlaybackActive(true);
       });
     }
     const result=await processDone(child);if(generation===this.generation&&result.code!==0)throw Error(this.message('Voice playback failed. Check the audio output.', 'Lecture audio impossible. Vérifiez la sortie son.'));
   }
 
   async welcome(file) {
-    if (!available('ffplay')) return;
+    if (!this.voiceEnabled || !available('ffplay')) return;
     this.stopPlayback();
     const generation = this.generation;
     this.controller = new AbortController();
+    this.onPlaybackState?.();
     try {
       await this.playFile(file, generation);
     } finally {
       if (generation === this.generation) {
         this.controller = null;
         this.playing = null;
+        this.paused = false;
         this.setPlaybackActive(false);
+        this.onPlaybackState?.();
       }
     }
   }
 
-  stopPlayback(){this.generation++;this.controller?.abort();this.controller=null;this.playing?.kill('SIGKILL');this.playing=null;this.setPlaybackActive(false);}
+  stopPlayback() {
+    this.generation++;
+    this.controller?.abort();
+    this.controller = null;
+    this.playing?.kill('SIGKILL');
+    this.playing = null;
+    this.paused = false;
+    this.setPlaybackActive(false);
+    this.onPlaybackState?.();
+  }
   async cancelRecording() {
     const r = this.recording;
     if (!r) return;

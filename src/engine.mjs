@@ -32,7 +32,7 @@ export class Engine {
       if(result.status==='completed'){
         const state=responseState(result.text);
         if(state?.summary!==null&&state?.summary!==undefined)this.store.summary(this.session.id,state.summary);
-        if(this.store.get('memorySuggestions')==='true')for(const m of state?.memories||[])this.store.addMemory(m.text,{scope:m.scope,cwd:this.cwd,state:'pending',source:assistantId});
+        if(this.store.get('memorySuggestions')==='true')for(const m of state?.memories||[])this.store.addMemory(m.text,{scope:m.scope,cwd:this.cwd,state:this.store.memoryMode()==='auto'?'active':'pending',source:assistantId});
       }
       this.session=this.store.getSession(this.session.id);return {...result,text:visible,userId,assistantId};
     }catch(e){if(assistantId){const partial=visibleResponse(e.partial||'',true);this.store.message(this.session.id,'assistant',partial||'La réponse a échoué : '+e.message,{id:assistantId,status:'failed'});}throw e;}finally{this.busy=false;this.resolveIdle?.();}

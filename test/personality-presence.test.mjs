@@ -172,10 +172,12 @@ test('quota checks coalesce, show the closest window, and clear on close', async
 test('playback starts at the ffplay audio clock and clears on exit, failure, or cancellation', async t => {
   const file = fixture(t);
   const ffplay = file('ffplay', `#!/usr/bin/env node
-const boost = process.env.ECHO_TEST_BOOST === 'true';
+const boost = process.env.ECHO_TEST_BOOST;
 if (process.argv[process.argv.indexOf('-volume') + 1] !== (boost ? '100' : '37')) process.exit(2);
 const filter = process.argv.indexOf('-af');
-if (boost ? filter < 0 || !process.argv[filter + 1].startsWith('volume=2,alimiter=') : filter >= 0) process.exit(2);
+const chain = process.argv[filter + 1];
+if (boost ? filter < 0 || !chain.startsWith('volume=2,alimiter=') : filter >= 0) process.exit(2);
+if (boost === '250' && !chain.includes('aeval=exprs=') || boost === '200' && chain.includes('aeval=exprs=')) process.exit(2);
 process.stderr.write(' nan M-A: nan\\r');
 setTimeout(() => {
   if (process.env.ECHO_TEST_PLAY === 'startup-failure') process.exit(1);
@@ -210,7 +212,11 @@ setTimeout(() => {
   assert.deepEqual(playback, [true, false]);
 
   volume = '200';
-  process.env.ECHO_TEST_BOOST = 'true';
+  process.env.ECHO_TEST_BOOST = '200';
+  await audio.welcome(ffplay);
+  assert.deepEqual(playback.slice(-2), [true, false]);
+  volume = '250';
+  process.env.ECHO_TEST_BOOST = '250';
   await audio.welcome(ffplay);
   assert.deepEqual(playback.slice(-2), [true, false]);
   delete process.env.ECHO_TEST_BOOST;

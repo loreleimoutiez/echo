@@ -27,9 +27,10 @@ const pairs = {
   emerald: ['#300e18', '#00ff8d'],
   aubergine: ['#270047', '#bee3a2'],
   magenta: ['#9e006d', '#d3fb00'],
+  echo: ['#17111f', '#f3ecfc'],
 };
 
-export const defaultTheme = 'honey';
+export const defaultTheme = 'echo';
 export const themeLabel = name => name.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
 
 export const isAccent = value => /^#[\da-f]{6}$/i.test(value);
@@ -38,20 +39,20 @@ export function resolveTheme(name, accent, inverted = false) {
   name = Object.hasOwn(pairs, name) ? name : defaultTheme;
   const pair = pairs[name];
   const [canvas, foreground] = inverted ? [pair[1], pair[0]] : pair;
-  const tint = mix(canvas, foreground, 0.06);
+  const tint = name === defaultTheme && !inverted ? '#211830' : mix(canvas, foreground, 0.06);
   const panel = contrastScore(contrastEdge([canvas, tint]), [canvas, tint]) >= 4.5 ? tint : canvas;
   const backgrounds = [canvas, panel];
   const text = readable(foreground, backgrounds, 4.5);
   const light = contrastText(canvas) === '#000000';
   const themeHue = hue(pair[0]) ?? hue(pair[1]) ?? 0;
   const shade = (offset, saturation = 0.62) => hueColor(themeHue + offset, saturation, light ? 0.32 : 0.76);
-  const defaultAccent = shade(25);
+  const defaultAccent = name === defaultTheme && !inverted ? '#88f4ce' : shade(25);
   const codeCanvas = mix(canvas, light ? '#ffffff' : '#000000', 0.45);
   const codeColors = [shade(35), shade(155), shade(90), shade(220), shade(0, 0.25)];
   return {
     name, canvas, panel, text, inverted,
     muted: readable(mix(text, canvas, 0.22), backgrounds),
-    secondary: readable(shade(205), backgrounds),
+    secondary: readable(name === defaultTheme && !inverted ? '#c3a6ff' : shade(205), backgrounds),
     codeCanvas,
     codeText: readable(text, [codeCanvas]),
     syntax: Object.fromEntries(['keyword', 'string', 'literal', 'symbol', 'comment'].map((kind, index) =>
@@ -75,6 +76,32 @@ export function tmuxThemeCommands(palette) {
   const surface = `bg=${palette.panel},fg=${palette.text}`;
   const terminalStyle = `bg=${palette.canvas},fg=${palette.text}`;
   const highlight = `bg=${selected.bg},fg=${selected.fg},bold`;
+  const waiting = '#{?@echo_codex_waiting,#[fg=#201400#,bg=#ffd166#,bold] !#[default],}';
+  const notice = '#{?@echo_codex_waiting,' + waiting
+    + ',#{?@echo_codex_unread,#[fg=#061d24#,bg=#9de1ed#,bold] •#[default],}}';
+  const edge = character => `#{?@echo_tab_outline,#[fg=#{@echo_tab_outline} bg=#17111f]${character}#[default],}`;
+  const inactive = edge('│') + notice + ' #I:#W ' + edge('│');
+  const activeMarker = '#{?#{==:#{status},3},▸ ,}';
+  const active = edge('│') + waiting
+    + `#[${highlight}#{?@echo_tab_outline,,#,underscore}] ${activeMarker}[#I:#W] #[default]` + edge('│');
+
+  // Measure the plain title in cells, including the optional Codex badge.
+  const plainTitle = `#{?window_active,#{?@echo_codex_waiting, !,} ${activeMarker}[#{window_index}:#{window_name}] ,`
+    + '#{?@echo_codex_waiting, !,#{?@echo_codex_unread, •,}} #{window_index}:#{window_name} }';
+  const titleCells = `#{w:${plainTitle}}`;
+  const emptyTitle = `#{p/${titleCells}/:@echo_blank}`;
+  const tabRule = (left, right) => '#{?window_active,#[list=focus],#[list=on]}'
+    + '#[range=window|#{window_index}]'
+    + `#{?@echo_tab_outline,#[fg=#{@echo_tab_outline} bg=#17111f]${left}#{s/ /─/g:${emptyTitle}}${right}#[default],${emptyTitle}}`
+    + '#[norange list=on]#{?window_end_flag,,#{window-status-separator}}';
+  const listStart = '#[list=on align=#{status-justify}]#[list=left-marker]<#[list=right-marker]>#[list=on]';
+  const listItem = '#[range=window|#{window_index}]#[push-default]';
+  const listEnd = '#[pop-default]#[norange list=on default]#{?window_end_flag,,#{window-status-separator}}';
+  const middle = listStart + `#{W:${listItem}#{T:window-status-format}${listEnd},`
+    + `${listItem}#[list=focus]#{T:window-status-current-format}${listEnd}}`
+    + '#[nolist align=right range=right]#{T;=/#{status-right-length}:status-right}';
+  const border = (left, right) => listStart + `#{W:${tabRule(left, right)},${tabRule(left, right)}}`
+    + '#[nolist align=right]#{p/#{w:#{T;=/#{status-right-length}:status-right}}/:@echo_blank}';
   return [
     ...['status-style', 'menu-style', 'message-style', 'message-command-style']
       .flatMap(option => ['set-option', '-t', 'echo', option, surface, ';']),
@@ -82,7 +109,13 @@ export function tmuxThemeCommands(palette) {
     ...['window-style', 'window-active-style'].flatMap(option =>
       ['set-option', '-w', '-g', option, terminalStyle, ';']),
     'set-option', '-w', '-g', 'mode-style', highlight, ';',
-    'set-option', '-gw', 'window-status-current-format', `#[${highlight},underscore] [#I:#W] #[default]`,
+    'set-option', '-gw', 'window-status-format', inactive, ';',
+    'set-option', '-gw', 'window-status-current-format', active,
+    ';', 'set-option', '-g', '@echo_status_middle', middle,
+    ';', 'set-option', '-g', '@echo_status_top', border('┌', '┐'),
+    ';', 'set-option', '-g', 'status-format[0]', '#{?#{==:#{status},3},#{E:@echo_status_top},#{E:@echo_status_middle}}',
+    ';', 'set-option', '-g', 'status-format[1]', '#{E:@echo_status_middle}',
+    ';', 'set-option', '-g', 'status-format[2]', border('└', '┘'),
   ];
 }
 

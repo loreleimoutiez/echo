@@ -1,11 +1,13 @@
 import { randomBytes } from 'node:crypto';
 
-export function prepareWatchSummary() {
+const watchPrompt = 'Summarize this conversation for Echo in at most 200 words: goal, decisions, current status, blockers, and open questions. '
+  + 'Use only the existing conversation. Do not run tools, change files, or include credentials.';
+
+export function prepareWatchSummary(instruction = watchPrompt) {
   const token = randomBytes(5).toString('hex');
   const start = `ECHO_${token}_BEGIN`;
   const end = `ECHO_${token}_END`;
-  const prompt = 'Summarize this conversation for Echo in at most 200 words: goal, decisions, current status, blockers, and open questions. '
-    + 'Use only the existing conversation. Do not run tools, change files, or include credentials. '
+  const prompt = instruction + ' '
     + `Put "${start}" and "${end}" in separate paragraphs around the summary, with blank lines between them and the summary. Do not use quotes or code fences.`;
   return { start, end, prompt };
 }

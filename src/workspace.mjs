@@ -1,12 +1,12 @@
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { parseEnv } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { savedTheme, tmuxThemeCommands } from './theme.mjs';
-import { tmuxArgument, workspaceDirectory, workspaceTabArgs } from './workspace-controls.mjs';
+import { clearEchoCopyMode, tmuxArgument, workspaceDirectory, workspaceTabArgs } from './workspace-controls.mjs';
 import { captureWorkspace, restoreMainIndex, restoreWorkspace, restoredMainDirectory, savedWorkspace } from './workspace-restore.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -71,10 +71,47 @@ function dockClient(name, split = false) {
   return ['env', '-u', 'TMUX', '-u', 'TMUX_PANE', ...view, 'tmux', '-T', 'RGB', '-L', name, 'attach-session', '-t', 'echo'];
 }
 
-const dockColumns = 50;
+const dockColumns = 80;
+const minimumDockColumns = 24;
+
+function preferredDockWidth(file) {
+  if (!file || !existsSync(file)) return dockColumns;
+  try {
+    const columns = Number(readFileSync(file, 'utf8'));
+    if (Number.isSafeInteger(columns) && columns >= minimumDockColumns) return columns;
+  } catch {
+    // Use the default if the layout preference cannot be read.
+  }
+  return dockColumns;
+}
+
+function saveDockWidth(file, columns) {
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${process.pid}`;
+  writeFileSync(temporary, String(columns), { mode: 0o600 });
+  renameSync(temporary, file);
+}
 
 function splitDock(name, target) {
   return ['split-window', '-d', '-h', '-l', String(dockColumns), '-t', target, ...dockClient(name, true)];
+}
+
+function ensureDockPanel(socket, dock, target) {
+  const run = args => spawnSync('tmux', ['-L', socket, ...args], { encoding: 'utf8' });
+  const lock = ['-w', '-t', target, '@echo_dock_initializing'];
+  if (run(['set-option', '-o', ...lock, '1']).status !== 0) return 0;
+  try {
+    const panes = run(['list-panes', '-t', target, '-F', '#{pane_start_command}']);
+    if (panes.status !== 0) return 0;
+    const starts = panes.stdout.split('\n');
+    if (starts.some(command => command.startsWith('echo-tui _chat') ||
+        (command.includes(dock) && command.includes('attach-session')))) return 0;
+    const status = terminal(['-L', socket, ...splitDock(dock, target)]);
+    if (status === 0 && process.env.ECHO_TMUX_SOCKET === socket) resizeDock();
+    return status;
+  } finally {
+    run(['set-option', '-u', ...lock]);
+  }
 }
 
 function startWorkspace(mode, directory) {
@@ -101,6 +138,7 @@ function startWorkspace(mode, directory) {
   }
   env.ECHO_DOCK_SOCKET = dock;
   const snapshot = path.join(dataDirectory(directory), `workspace-${namespace}.json`);
+  env.ECHO_DOCK_WIDTH_FILE = snapshot.replace(/\.json$/, '.dock-width');
   const serverPid = () => spawnSync('tmux', ['-L', name, 'display-message', '-p', '-t', 'echo:', '#{pid}'],
     { encoding: 'utf8' }).stdout?.trim();
   const stopDock = () => spawnSync('tmux', ['-L', dock, 'kill-server'], { env, stdio: 'ignore' });
@@ -128,14 +166,16 @@ function startWorkspace(mode, directory) {
     }
     return attachWorkspace();
   }
-  const restore = mode === 'assistant' && !directory;
-  const saved = restore ? savedWorkspace(snapshot) : { tabs: [] };
+  const saved = savedWorkspace(snapshot);
+  const restore = saved.tabs.length > 0 || Number.isSafeInteger(saved.mainIndex);
   const mainDirectory = restoredMainDirectory(saved, directory);
+  const requested = restore && (mode !== 'assistant' || directory) ? args : undefined;
   if (restore) {
-    args = workspaceTabArgs(mode, mainDirectory);
+    args = workspaceTabArgs('assistant', mainDirectory);
     if (typeof saved.mainName === 'string') args[3] = tmuxArgument(saved.mainName);
   }
-  const status = terminal([
+  const dockExists = spawnSync('tmux', ['-L', dock, 'has-session', '-t', '=echo'], { stdio: 'ignore' }).status === 0;
+  const status = dockExists ? 0 : terminal([
     '-L', dock, '-f', '/dev/null', ...start, '-d', ...workspaceTabArgs('assistant', mainDirectory), '--welcome',
     ';', 'set-option', '-t', 'echo', 'status', 'off',
     ';', 'set-option', '-t', 'echo', 'prefix', 'None',
@@ -143,14 +183,16 @@ function startWorkspace(mode, directory) {
   ], env);
   if (status !== 0) return status;
   if (mode === 'codex') delete env.ECHO_CHAT_API_KEY;
-  const window = mode === 'assistant' ? [...args.slice(0, 4), ...dockClient(dock)] : args;
-  const split = mode === 'assistant' ? [] : [';', ...splitDock(dock, 'echo:0')];
-  const started = terminal([...launcher, ...start, '-d', ...window, ';', ...themeCommands, ...split], env);
+  const showMain = restore || mode === 'assistant';
+  const window = showMain ? [...args.slice(0, 4), ...dockClient(dock)] : args;
+  const started = terminal([...launcher, ...start, '-d', ...window, ';', ...themeCommands], env);
   if (started !== 0) {
-    stopDock();
+    if (workspaceExists()) return attachWorkspace();
+    if (!dockExists) stopDock();
     return started;
   }
-  if (restore && (saved.tabs.length || Number.isSafeInteger(saved.mainIndex))) {
+  if (!showMain) ensureDockPanel(name, dock, 'echo:0');
+  if (restore) {
     if (!Number.isSafeInteger(saved.mainIndex)) {
       const occupied = new Set(saved.tabs.map(tab => tab?.index));
       saved.mainIndex = 0;
@@ -158,6 +200,7 @@ function startWorkspace(mode, directory) {
     }
     restoreWorkspace(name, saved, restoreMainIndex(name, saved));
   }
+  if (requested) terminal(['-L', name, 'new-window', '-t', 'echo:', ...requested], env);
   return attachWorkspace();
 }
 
@@ -175,7 +218,7 @@ function swapTab(socketPath, source, direction) {
   terminal(['-S', socketPath, 'swap-window', '-d', '-s', source, '-t', neighbor, ...keepFocus]);
 }
 
-function resizeDock() {
+function resizeDock(action) {
   const result = spawnSync('tmux', ['-L', socket, 'list-panes', '-t', 'echo:', '-F',
     '#{pane_id} #{pane_width} #{pane_height} #{window_width} #{pane_start_command}'], { encoding: 'utf8' });
   if (result.status !== 0) return;
@@ -184,9 +227,20 @@ function resizeDock() {
   if (!size) return;
   const [, pane, paneWidth, paneHeight, windowWidth] = size;
   let columns = Number(paneWidth);
-  if (view.includes('ECHO_DOCK_VIEW=1')) {
+  if (action !== 'sync' && view.includes('ECHO_DOCK_VIEW=1')) {
     const width = Number(windowWidth);
-    const desired = Math.min(dockColumns, Math.max(1, width - Math.min(28, Math.floor(width / 2)) - 1));
+    const maximum = Math.max(1, width - Math.min(28, Math.floor(width / 2)) - 1);
+    let file = process.env.ECHO_DOCK_WIDTH_FILE;
+    if (!file) {
+      // Workspaces already running when Echo reloads lack the width file setting.
+      const project = spawnSync('tmux', ['-L', socket, 'display-message', '-p', '-t', 'echo:', '#{session_path}'],
+        { encoding: 'utf8' }).stdout?.trim();
+      file = path.join(dataDirectory(project), `workspace-${socket.slice(5)}.dock-width`);
+    }
+    const preferred = action === 'save' ? Math.max(minimumDockColumns, Math.min(columns, maximum))
+      : preferredDockWidth(file);
+    if (action === 'save') saveDockWidth(file, preferred);
+    const desired = Math.min(preferred, maximum);
     if (columns !== desired) {
       const resized = spawnSync('tmux', ['-L', socket, 'resize-pane', '-t', pane, '-x', String(desired)],
         { stdio: 'ignore' });
@@ -214,6 +268,7 @@ try {
     console.log(help);
   } else if (mode === 'reload' && !directory) {
     if (!socket || !dockSocket) throw Error('Run echo-tui reload from a shell tab inside the Echo workspace.');
+    clearEchoCopyMode(socket, dockSocket);
     const status = terminal(['-L', socket, 'source-file', path.join(root, 'workspace.tmux.conf')]);
     process.exitCode = status || terminal(['-L', dockSocket, 'respawn-pane', '-k', '-t', 'echo:', 'echo-tui', '_chat']);
   } else if (mode === '_snapshot-workspace' && socket && dockSocket && path.isAbsolute(directory ?? '')
@@ -230,9 +285,9 @@ try {
       && /^@\d+$/.test(extra[0]) && ['left', 'right'].includes(extra[1])) {
     swapTab(directory, ...extra);
   } else if (mode === '_dock-panel' && socket && dockSocket && /^@\d+$/.test(directory ?? '') && !extra.length) {
-    process.exitCode = terminal(['-L', socket, ...splitDock(dockSocket, directory)]);
-  } else if (mode === '_dock-resize' && socket && dockSocket && !directory) {
-    resizeDock();
+    process.exitCode = ensureDockPanel(socket, dockSocket, directory);
+  } else if (mode === '_dock-resize' && socket && dockSocket && !extra.length && (!directory || ['sync', 'save'].includes(directory))) {
+    resizeDock(directory);
   } else if (mode === '_dock-cleanup' && socket && dockSocket && !directory) {
     closeEmptyTerminalTabs();
   } else if (mode === '_chat' && !extra.length && (!directory || directory === '--welcome')) {

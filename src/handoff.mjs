@@ -29,7 +29,7 @@ async function editBrief(text, input, signal) {
     const file = path.join(temp, 'brief.md');
     writeFileSync(file, text, { mode: 0o600 });
     const raw = process.stdin.isRaw;
-    input.pause();
+    if (!input.closed) input.pause();
     try {
       if (raw) process.stdin.setRawMode(false);
       const editor = process.env.VISUAL || process.env.EDITOR || 'vi';

@@ -94,7 +94,7 @@ Audio.prototype.client = () => ({
 `);
   return { cwd, env: {
     ...process.env, TERM: 'xterm-256color', TMUX: '', ECHO_TMUX_SOCKET: '',
-    ECHO_CHAT_PROVIDER: 'codex', ECHO_CHAT_API_KEY: '', ECHO_DATA_DIR: path.join(cwd, 'data'),
+    ECHO_CHAT_PROVIDER: 'codex', ECHO_CHAT_API_KEY: '', ELEVENLABS_API_KEY: 'offline-voice-test', ECHO_DATA_DIR: path.join(cwd, 'data'),
     PATH: `${bin}:${process.env.PATH}`,
   } };
 }
@@ -173,6 +173,46 @@ function run(t, scenario) {
   assert.equal(result.status, 0, result.stderr);
   return cwd;
 }
+
+test('voice controls pause and resume one playback, then stop and replay the reply', t => {
+  run(t, String.raw`
+columns = 100
+def redraw():
+    global columns
+    columns = 99 if columns == 100 else 100
+    output.clear()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 25, columns, 0, 0))
+    os.kill(p.pid, signal.SIGWINCH)
+    collect()
+
+key(b'Read this\r')
+count('AWF Read this', 1)
+expect(b'[ Play ]')
+key(b'\x1b[<0;4;24M')
+count('synthesizing', 1)
+mark('complete-synthesis')
+count('playback', 1)
+redraw()
+expect(b'[ Pause ]')
+key(b'\x1b[<0;4;24M')
+redraw()
+expect(b'Voice paused')
+key(b'\x1b[18~') # F7 resumes
+redraw()
+expect(b'[ Pause ]')
+assert events().count('playback') == 1
+key(b'\x1b[19~') # F8 stops
+redraw()
+expect(b'[ Play ]')
+key(b'\x1b[18~') # F7 replays from the beginning
+count('synthesizing', 2)
+mark('complete-synthesis')
+count('playback', 2)
+mark('complete-playback')
+count('playback ended', 1)
+quit()
+`);
+});
 
 test('manual recording appends to the draft and waits for an edited submission', t => {
   run(t, String.raw`

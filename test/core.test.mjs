@@ -53,6 +53,7 @@ test('hidden response state is never leaked during partial streaming and rejects
 
 test('engine stores one user message, hides protocol state, proposes memory and reapplies changes on resume',async t=>{
  const {store,dir}=fixture(t);const calls=[];
+ store.set('memoryMode','review');
  const raw='Une explication concrète.<echo_state>{"summary":"Nous avons choisi SQLite.","memories":[{"scope":"project","text":"Le projet utilise SQLite."}]}</echo_state>';
  const codex={thread:async params=>{calls.push(params);return {id:params.id||'thread-test'}},turn:async(id,text,delta)=>{delta(raw.slice(0,40));delta(raw);return {status:'completed',text:raw}},history:async()=>{throw Error('Should use local history')}};
  const engine=new Engine(store,codex);await engine.project(dir);const result=await engine.send('Explique SQLite');
@@ -72,4 +73,20 @@ test('failed streams retain partial answers and reject concurrent sends',async t
  while(!release)await new Promise(resolve=>setImmediate(resolve));
  await assert.rejects(engine.send('Encore'),/déjà en cours/);release();await assert.rejects(sending,/Déconnexion/);
  assert.equal(engine.busy,false);const messages=store.getMessages('thread');assert.equal(messages.length,2);assert.equal(messages[1].text,'Réponse partielle');assert.equal(messages[1].status,'failed');
+});
+
+test('memory writes and edits guard against normalized duplicates within the same scope', t => {
+ const {store,dir}=fixture(t);
+ assert.equal(store.memoryMode(),'auto');
+ const proposed=store.addMemory('Préférer les exemples.',{scope:'personal',state:'pending'});
+ const saved=store.saveMemory('  PRÉFÉRER   les exemples  ',{scope:'personal',cwd:dir});
+ assert.deepEqual(saved,{id:proposed,changed:true});
+ assert.equal(store.memory(proposed).state,'active');
+ assert.equal(store.saveMemory('Préférer les exemples!',{scope:'personal'}).changed,false);
+ const distinct=store.addMemory('Préférer les résumés.',{scope:'personal'});
+ assert.throws(()=>store.editMemory(distinct,'Préférer les exemples !'),/already exists/);
+ const project=store.addMemory('Préférer les exemples.',{scope:'project',cwd:dir});
+ const other=store.addMemory('Préférer les exemples.',{scope:'project',cwd:'/other'});
+ assert.notEqual(project,proposed);
+ assert.notEqual(project,other);
 });

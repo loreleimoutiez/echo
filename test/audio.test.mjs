@@ -63,3 +63,19 @@ process.stdin.on('data',()=>process.exit(0));
  await audio.startRecording();await audio.cancelRecording();assert.equal(audio.recording,null);
  }finally{await audio?.close();process.env.PATH=originalPath;if(originalVoice===undefined)delete process.env.ELEVENLABS_VOICE_ID;else process.env.ELEVENLABS_VOICE_ID=originalVoice;rmSync(directory,{recursive:true,force:true})}
 });
+
+test('disabling voice playback skips speech synthesis and the startup greeting', async () => {
+  const settings = {};
+  const audio = new Audio({ get: key => settings[key] });
+  assert.equal(audio.voiceEnabled, true);
+
+  settings.voicePlayback = 'false';
+  audio.requirePlayback = () => assert.fail('Muted speech must skip playback setup');
+  audio.playFile = () => assert.fail('Muted greetings must skip playback');
+  await audio.speak('Hello');
+  await audio.welcome('unused.mp3');
+  assert.equal(audio.generation, 0);
+
+  settings.voicePlayback = 'true';
+  assert.equal(audio.voiceEnabled, true);
+});

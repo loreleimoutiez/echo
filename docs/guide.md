@@ -6,10 +6,12 @@ Echo is a terminal user interface (TUI) for an AWF-powered work partner and conv
 
 - [Install and update](#install-and-update)
 - [Use the workspace](#use-the-workspace)
+- [Save an end-of-day recap](#save-an-end-of-day-recap)
 - [Discord activity](#discord-activity)
 - [Keep and review memories](#keep-and-review-memories)
 - [Customize the theme](#customize-the-theme)
 - [Personality and lorebooks](#personality-and-lorebooks)
+- [Attach a PDF](#attach-a-pdf)
 - [Choose a conversation model](#choose-a-conversation-model)
 - [Voice playback](#voice-playback)
 - [Use Codex by voice](#use-codex-by-voice)
@@ -30,6 +32,8 @@ From the source checkout, run:
 
 The installer runs `npm ci` in the checkout, installs the command in `$HOME/.local/bin`, and adds **Echo** to your desktop application menu. The launcher is stored in `${XDG_DATA_HOME:-$HOME/.local/share}/applications`. It opens Echo in a terminal in your home directory and uses the tool locations found during installation, including Node installed through nvm.
 
+On the first interactive install, Echo offers to put a shortcut on your desktop if it finds a desktop folder. Use `./install.sh --desktop` to add one later or `./install.sh --no-desktop` to skip the prompt. Some desktop environments ask you to allow launching the shortcut on first use.
+
 Run `echo-tui` from a project directory to start there. If `$HOME/.local/bin` is missing from your shell's `PATH`, run `"$HOME/.local/bin/echo-tui"` directly or add that directory to your shell configuration.
 
 Keep the source checkout at its installed location. Both the command and the desktop launcher use files there. To update, update the same checkout and rerun `./install.sh`. Rerun it after changing where your prerequisites are installed, such as when switching Node versions with nvm.
@@ -38,7 +42,26 @@ For direct use from the source checkout, `./start.sh` and `npm start` also launc
 
 ## Use the workspace
 
-Click a tab name in the top tmux bar to switch tabs. In Echo, click **Workspace**
+The chat and tab bar start with a compact display. In **Settings → Display**,
+turn on **System summary** for disk, memory, and temperatures in the chat
+header, or **Usage quotas** for provider quotas in the tab bar. Both are off by
+default. **Workspace → System** still shows the detailed readings and quotas.
+
+
+Click a tab name in the top tmux bar to switch tabs. Right-click a title and
+choose **Tab outline** to add or clear a color. The tab bar uses an extra row above and below the titles while a tab has an outline. Echo remembers the outline
+with the restored tab. An amber **!** marks a
+Codex tab with a recognized approval or question prompt. The badge clears once
+the prompt closes. A blue **•** marks a new final reply in another Codex tab.
+Switching to that tab clears the dot. Echo plays a short chime for new replies
+in the background when voice playback is enabled. Toggle it under **Settings →
+Voice → Toggle Codex completion chime**, or run `/codex-chime`.
+
+In a voice call, ask which Codex sessions need you, ask Echo to open the
+waiting session by name, or ask it to read the prompt. Respond to approval
+requests in the Codex tab. You can also ask to hear or summarize a final reply.
+
+In Echo, click **Workspace**
 in the upper right, press **F5**, or type `/workspace`. Click an action or press
 its displayed number. Choose **Shell** or **Echo** to open a new
 tab. Enter or paste a folder path when prompted, or leave the field empty and
@@ -79,7 +102,9 @@ including tab titles and folders. Shell tabs start fresh processes. Echo opens
 a Codex conversation by its exact session ID when available. On Linux it can
 identify active conversations from the native Codex process. If a session has
 yet to be saved by Codex or Echo cannot identify it, the tab opens the Codex
-resume picker. Echo periodically saves tab metadata to its data directory.
+resume picker under a generic Codex title. Echo applies a saved custom title
+only when it can resume the matching session ID. Echo periodically saves tab
+metadata to its data directory.
 
 Press Ctrl-b, release it, then press the listed key.
 
@@ -97,7 +122,7 @@ Press Ctrl-b, release it, then press the listed key.
 
 Right-click a tab in the top bar to rename it or swap it with its immediate neighbor. Swapping keeps the active tab selected. In the **Workspace** menu, click a button, use the arrow keys and Enter, or press the number beside an action.
 
-Shell and Codex tabs show the main Echo conversation on the right. The panel uses 50 columns when space allows, and narrows in small terminals. Click
+Shell and Codex tabs show the main Echo conversation on the right. Drag the divider to resize the panel. Echo remembers the width across tabs and restarts. The default is 80 columns, and the panel temporarily narrows in small terminals. Click
 the Echo panel to type there, or click the terminal to return to it. You
 can also switch pane focus with **Ctrl-b**, then **o**. The panel shares
 the same draft and active call across terminal tabs. Its project stays
@@ -116,7 +141,9 @@ Each tab starts with your ordinary operating-system permissions. Use `sudo` inte
 
 ### System information
 
-The Echo tab shows its active profile and a compact summary of disk space, RAM usage, and available CPU and GPU temperatures. The summary refreshes every 15 seconds. Click the summary, choose **System** in **Workspace**, or type `/system` for details. The System panel shows filled bars and numeric percentages for used RAM and disk space, next to the available capacity. Disk space refers to the filesystem that contains the current Echo project. CPU and GPU temperatures appear when Linux exposes a recognized sensor, including a labeled Dell video sensor when a GPU driver sensor is unavailable. The System panel also lists the latest provider quotas, which can be clipped in the top status bar on narrow terminals. Ask in chat with questions such as “What is my CPU temperature?” or “How much
+The Echo tab shows its active profile and a compact summary of disk space, RAM usage, and available CPU and GPU temperatures. The summary refreshes every 15 seconds. Temperature readings use teal, yellow,
+orange, and red backgrounds with contrasting text. The warmer colors begin at
+65, 80, and 90°C for CPU and 60, 75, and 85°C for GPU. These are display bands. Click the summary, choose **System** in **Workspace**, or type `/system` for details. The System panel shows filled bars and numeric percentages for used RAM and disk space, next to the available capacity. Disk space refers to the filesystem that contains the current Echo project. CPU and GPU temperatures appear when Linux exposes a recognized sensor, including a labeled Dell video sensor when a GPU driver sensor is unavailable. The System panel also lists the latest provider quotas, which can be clipped in the top status bar on narrow terminals. Ask in chat with questions such as “What is my CPU temperature?” or “How much
 disk space is left?” Echo reads the relevant values locally and includes them
 in the chat provider request for that turn. Missing sensor readings are
 reported as unavailable.
@@ -136,6 +163,17 @@ lorebooks, and native Codex sessions. Open Echo tabs keep their directories and
 clear cached transcripts and reply playback. Replies still in progress when
 the reset runs cannot restore deleted conversations.
 
+### Save an end-of-day recap
+
+Before leaving for the day, choose **Workspace → End-of-day recap**. Echo
+asks each ready Codex tab for a short update covering the day's work, blockers,
+and next steps. It skips tabs whose composer is busy or contains a draft.
+Keep Echo open until it saves the recap and lists any tabs it could not reach.
+
+Echo saves the dated recap in the chat where you requested it, along with
+each tab's reply. Use the same Echo chat the next day. Ask “Where did we
+leave off yesterday?” or run `/last-recap` to read the last saved handover.
+
 ### Discord activity
 
 To show Echo activity on your Discord profile, create an application named
@@ -154,7 +192,9 @@ records a turn in the conversation once it receives a usable reply.
 
 Drag across text inside the Echo conversation to copy the selection when you
 release the mouse. The selection stays inside Echo's panel, even beside a Shell
-or Codex tab. The terminal copies it to the system clipboard if supported.
+or Codex tab. On Linux, Echo tries the desktop clipboard directly through wl-copy,
+xclip, or xsel. Otherwise it uses the tmux buffer and terminal clipboard
+integration.
 
 Echo opens recent saved messages for the current directory and follows new replies
 when you are at the bottom of the transcript. Ask for the current date or time in the conversation. Echo uses the workspace machine’s local clock and time zone.
@@ -195,13 +235,20 @@ Echo uses three kinds of conversation context.
 | Personal memories | Every Echo project | `/personal <text>` |
 | Project memories and the product brief | The current directory | `/remember <text>` and `/vision <text>` |
 
-Echo can suggest a memory after a conversation. Use `/memory` to see pending and approved entries, `/edit <id> <text>` to correct one, `/accept <id>` to approve a proposal, or `/forget <id>` to remove an entry. Only approved memories are selected for future turns. Removing a memory entry leaves the original conversation in your history.
+Echo automatically saves new durable memories by default. It checks for
+duplicates in the same personal or project scope before saving or editing.
+The model is also asked to avoid paraphrases of saved facts. When you confirm a project change, such as a bug fix, Echo can update the matching saved project memory in automatic mode. To approve
+future suggestions yourself, choose **Settings → Memory → Memory saving →
+Review before saving** or type `/memory-mode review`. Use `/memory` to
+review, `/edit <id> <text>` to correct, or `/forget <id>` to remove a
+memory. Pending proposals can still be approved with `/accept <id>`.
+Removing a memory leaves the original conversation in your history.
 
 Projects are keyed by the starting directory. Open Echo from the same project root to keep its conversation, vision, and memories together. Echo currently ranks memories using matching words, project scope, and recency. Older transcripts remain available locally, and Echo sends a limited selection of context on each turn.
 
 ## Customize the theme
 
-Open **Settings → Theme** to see 25 color pairs in one list. Click a button or use the arrow keys and Enter. Echo marks the active preset and shows an **Applied** confirmation in the footer. You can keep trying presets from the same screen.
+Open **Settings → Theme** to see 26 color pairs in one list. Click a button or use the arrow keys and Enter. Echo marks the active preset and shows an **Applied** confirmation in the footer. You can keep trying presets from the same screen.
 
 **Invert colors** swaps the two main colors. Its button shows **on** or **off**, and Echo saves the orientation across restarts. Select **Custom accent** to enter a hex color, or **Restore preset accent** to return to the default accent. The command equivalents are `/theme <name>`, `/theme-invert`, and `/theme-accent <color|default>`. Saved names from the previous palette list fall back to Honey.
 
@@ -223,8 +270,10 @@ project?” or “Why did you suggest that?” Echo can report saved memories an
 show the references available to its earlier reply. Open **Memory → Context
 used** to review them.
 
-Under **Memory → Review memories**, pending proposals appear first. Select a
-memory, then choose **Approve proposal**, **Edit memory**, or **Remove memory**.
+Under **Memory → Review memories**, pending proposals appear first. Highlight a
+memory with the arrow keys or click its row. Use the buttons along the bottom,
+or press **A** to approve, **E** to edit, or **R** to reject or remove it.
+Click the selected memory again or press Enter to open its full details.
 Use **Read full memory** for text that is shortened in the list. Editing a proposal
 keeps it pending until you approve it. The slash commands `/accept`, `/edit`, and
 `/forget` also accept a unique ID prefix from `/memory`.
@@ -286,6 +335,24 @@ Use `"project"` to limit a book to the current directory or `"personal"` to make
 - `/lorebook-remove <book-id>` removes a book and its entries. `/lore-entry-remove <entry-id>` removes one entry.
 - `/references-used` shows the reference excerpts actually sent on this chat's last successful AWF turn. Echo sends at most four eligible references and may drop some to fit the context byte budget. The record persists between launches.
 
+## Attach a PDF
+
+Drop a PDF into Echo's input if your terminal inserts a file path, then press
+Enter to queue it. You can drop up to five PDFs at once if the terminal
+inserts separate file paths. The files share the 24 KB text limit. You can also use `/attach <path>`, including a relative
+path, or `/attach-pages 12-20 <path>` to choose a range. Echo requires
+`pdftotext` from Poppler. It extracts selectable text locally from up to
+30 pages, with a 24 KB text limit. Scan-only PDFs need OCR first.
+
+After attaching, type your question and press Enter. Echo sends the
+extracted excerpt and the filename to the selected chat provider for that
+turn. Use `/detach-file` to remove the queued attachment before sending.
+Echo indexes the full selectable text page by page in local project storage
+after a successful reply. Later turns receive only relevant excerpts from that
+project. Use `/documents` to find the PDF ID, `/document-pages <id> 31-34` to
+queue exact pages, or `/forget-document <id>` to delete its saved text. The
+original PDF stays on your machine.
+
 ## Choose a conversation model
 
 Echo defaults to `ECHO_CHAT_PROVIDER=codex`. AWF runs Codex and lets Codex select its model. To use a Chat Completions backend for ordinary chat, set these variables in the shell environment or in `.env.local` at the root of the Echo checkout, then run `/reload` if Echo is already running. Shell values take precedence over the file.
@@ -308,10 +375,22 @@ To return to the default, set `ECHO_CHAT_PROVIDER=codex` and run `/reload`.
 Set `ELEVENLABS_API_KEY` in the environment or in a local `.env.local` file. Optionally set `ELEVENLABS_VOICE_ID` to choose a different voice. Install `ffplay` for playback.
 
 Use **Settings → Voice** to view or set the saved voice ID.
+The chat shows **Play** for the latest reply when voice playback is available.
+During playback, click **Pause** or **Stop**. **Resume** continues at the same
+position. After stopping, **Play** restarts the reply from the beginning.
+Use **F7** to play, pause or resume, and **F8** to stop.
+
 **Settings → Voice → Playback volume**, or `/volume 50`, changes Echo's
 volume for future playback, including the startup greeting. Use a value from
-0 to 300. Values above 100 amplify the voice, with a limiter to prevent
-clipping. Echo saves the setting locally and leaves the system volume unchanged.
+0 to 300, with quick choices at 200, 250, and 300. Above 200, Echo adds gain
+on top of the 200% signal and rounds off only the loudest peaks. Echo saves
+the setting locally and leaves the system volume unchanged.
+
+Voice playback is enabled by default. Use **Settings → Voice → Toggle voice
+playback** or `/voice-playback` to mute Echo and stop any current playback or
+call. While muted, the greeting and spoken replies are off, and microphone
+dictation still works. Echo remembers this setting and keeps your automatic
+playback and greeting preferences for when you turn the voice back on.
 
 Use `/voice-id` to view the saved voice ID or `/voice-id <id>` to update it. If set, `ELEVENLABS_VOICE_ID` takes precedence during playback. Use `/speak` to play the latest response or `/voice` to toggle automatic playback. ElevenLabs receives the reply text when playback is requested.
 
@@ -429,7 +508,7 @@ during a summary request or when you ask for an excerpt.
 
 ## Storage and data sent to services
 
-Echo stores its conversations, summaries, personality, preferences, memories, and lorebooks in a local SQLite database under `.data` in the source checkout. Set `ECHO_DATA_DIR` to use a different directory. AWF stores each run in a private temporary directory that Echo removes when the turn ends.
+Echo stores its conversations, summaries, personality, preferences, memories, and lorebooks in a local SQLite database under `.data` in the source checkout. The checkout ignores local dotenv files and the default data directory. Keep credentials in `.env.local` or the environment. If you set a custom `ECHO_DATA_DIR`, choose a location outside directories you plan to publish. Set `ECHO_DATA_DIR` to use a different directory. AWF stores each run in a private temporary directory that Echo removes when the turn ends.
 
 The model provider receives the current message, the local clock and time zone, and the context Echo selects for that turn. For questions about system readings, it also receives the relevant measurements. That can include your personality, profile, project brief, relevant memories and lorebook entries, the rolling summary, recent messages, and terminal output you explicitly attach with `/capture <index>`. `/tabs` lists the available indices. Long conversations are shortened in the provider request so the current message fits, while the stored transcript stays intact. ElevenLabs receives the reply text when Echo plays a response and the recorded audio when Echo transcribes dictation or a call turn. Submitted transcripts go to the configured chat provider as messages.
 

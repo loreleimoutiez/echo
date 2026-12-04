@@ -77,6 +77,9 @@ export function createWorkspaceVoice({ audio, status, insert, submit, autoVoice,
   }
 
   return {
+    stopCall() {
+      if (session?.call) cancel();
+    },
     get active() { return Boolean(session); },
     mic(busy, send = false) {
       if (session?.endTurn) {
@@ -86,7 +89,10 @@ export function createWorkspaceVoice({ audio, status, insert, submit, autoVoice,
     },
     call(busy) {
       if (session?.call) cancel();
-      else if (!session && !busy) start(true);
+      else if (!session && !busy) {
+        if (audio.voiceEnabled === false) report('Enable voice playback in Settings → Voice to start a call.');
+        else start(true);
+      }
     },
     cancel,
     async close() {

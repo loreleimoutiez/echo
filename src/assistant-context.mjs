@@ -48,7 +48,12 @@ export function contextFor(store, session, message, capture, { handoff = false }
   const history = store.getMessages(session.id).filter(row => row.status === 'completed').slice(-14);
   const query = handoff ? [message, ...history.filter(row => row.role === 'user').map(row => row.text)].join('\n') : message;
   const system = handoff ? undefined : systemContext(session.cwd, message);
+  const recentSources = history.slice(-4).map(row => row.id).filter(Boolean);
+  const projectDocuments = handoff ? [] : store.projectDocumentContext?.(session.cwd, message, recentSources) ?? [];
+
   const memoryScope = handoff ? undefined : memoryQuestion(message);
+  const recapRequested = !handoff && /récap|recap|where .*left off|on en (?:est|était)|(?:fait|faire|priorit\w*|planned|next|completed|did we).*?(?:demain|hier|aujourd.hui|tomorrow|yesterday|today)/i.test(message);
+  const dailyRecap = recapRequested && store.get(`lastDailyRecap:${session.id}`).slice(0, 12000).toWellFormed();
   const memories = store.memories(session.cwd);
   const cards = store.cards(session.cwd).filter(card => card.id !== `vision-${session.id}`);
   const previousMemories = memoryScope === 'previous' ? JSON.parse(store.get(`lastMemories:${session.id}`) || '[]') : [];
@@ -62,7 +67,9 @@ export function contextFor(store, session, message, capture, { handoff = false }
   return {
     ...(handoff ? { mode: 'handoff' } : { clock: localClock() }),
     ...(system ? { system } : {}),
+    ...(projectDocuments.length ? { projectDocuments } : {}),
     ...(memoryScope ? { memoryReview: memoryScope } : {}),
+    ...(dailyRecap ? { dailyRecap } : {}),
     persona: (store.get('workspacePersona') || defaultPersona).slice(0, 4000),
     userProfile: store.get('workspaceProfile').slice(0, 4000),
     project: session.cwd,
@@ -103,6 +110,8 @@ export function serializeContext(context) {
   }
 
   compact.terminalCapture = undefined;
+  delete compact.dailyRecap;
+  delete compact.projectDocuments;
   for (const field of ['summary', 'userProfile', 'productBrief', 'persona', 'project']) {
     if (Buffer.byteLength(JSON.stringify(compact)) <= contextBudget) break;
     const value = compact[field];

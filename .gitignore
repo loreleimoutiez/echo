@@ -1,6 +1,7 @@
+# Local configuration and conversation data
 .env
+.env.*
+!.env.example
 .data/
-# Local secrets written by `elevenlabs onboard`
-/.env.local
 
 node_modules/

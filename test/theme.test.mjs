@@ -8,7 +8,7 @@ const terminalColor = color => blessed.colors.colors[indexedColor(color)];
 
 test('preset theme pairs and their inverses keep every foreground readable', () => {
   assert.equal(contrastRatio('#000000', '#ffffff'), 21);
-  assert.equal(Object.keys(themes).length, 25);
+  assert.equal(Object.keys(themes).length, 26);
   assert.equal(themes.honey.canvas, '#713f12');
   assert.equal(resolveTheme('honey', '', true).canvas, '#fef9c3');
   assert.equal(resolveTheme('honey', '', true).text, '#713f12');

@@ -129,6 +129,7 @@ try:
         expect(b'Favorites')
         clear()
         key(b'\x1b[<0;74;1M\x1b[<0;74;1m')
+        resize(25, 90)  # Materialize the row after Blessed reuses cells from Workspace.
         expect(b'Personality')
         key(b'\t\t\t\r')
         expect(b'Invert colors: off')
@@ -151,13 +152,18 @@ try:
         key(b'\r')
         resize(26, 89)
         expect(b'Approve proposal')
-        key(b'\r')
+        resize(26, 38)
+        clear()
+        key(b'\x1b[A\r')  # Read full memory from its one-line menu.
+        expect(b'Full memory ending.')
+        key(b'\x1b')
+        key(b'\x1b')
         resize(26, 90)
-        expect(b'Memory accepted.')
-        key(b'\r')
+        expect(b'[Approve]')
+        key(b'a')  # Approve without opening a memory.
         resize(27, 89)
-        expect(b'Remove memory')
-        key(b'\t\t\r')
+        expect(b'Memory accepted.')
+        key(b'\x1b[<0;44;27M')  # Reject the next pending proposal with the footer button.
         resize(25, 90)
         expect(b'Memory removed.')
         key(b'\x1b')
@@ -319,7 +325,7 @@ test('Settings opens by mouse and keyboard, reviews data in a narrow terminal, a
   writeFileSync(path.join(project.cwd, 'new persona.md'), 'Be practical.');
   const seed = new Store(project.data);
   seed.addMemory('Another suggestion', { scope: 'project', cwd: project.cwd, state: 'pending' });
-  const suggestion = seed.addMemory('A suggestion', { scope: 'project', cwd: project.cwd, state: 'pending' });
+  const suggestion = seed.addMemory('A suggestion that should wrap in a narrow Echo pane so every sentence stays readable. Full memory ending.', { scope: 'project', cwd: project.cwd, state: 'pending' });
   seed.set(`lastMemories:${project.id}`, JSON.stringify([{ id: suggestion, scope: 'project' }]));
   seed.set(`lastReferences:${project.id}`, JSON.stringify([{ title: 'Storage constraints', text: 'Keep data local.' }]));
   seed.close();

@@ -62,8 +62,19 @@ fi`);
         cwd, env: { ...env, PATH: `${tools}:${env.PATH}`, ...overrides }, encoding: 'utf8',
       });
     },
-    install(overrides) {
-      return spawnSync(join(root, 'install.sh'), [], {
+    install(overrides, args = [], interactive = false) {
+      const script = join(root, 'install.sh');
+      return spawnSync(interactive ? 'python3' : script, interactive ? ['-c', String.raw`
+import os, pty, subprocess, sys
+master, slave = pty.openpty()
+child = subprocess.Popen(sys.argv[1:], stdin=slave)
+os.write(master, b"y\n")
+try:
+    sys.exit(child.wait(timeout=10))
+finally:
+    os.close(slave)
+    os.close(master)
+`, script, ...args] : args, {
         cwd,
         env: { ...env, PATH: `${nodeDir}:${tools}:${env.PATH}`, XDG_DATA_HOME: data, ...overrides },
         encoding: 'utf8',
@@ -195,4 +206,31 @@ test('upgrades the earlier manual Echo desktop launcher from the same checkout',
   const result = f.install();
   assert.equal(result.status, 0, result.stderr);
   assert.match(readFileSync(f.desktop, 'utf8'), /assets\/echo\.svg/);
+});
+
+test('offers a desktop shortcut on first interactive install and supports an explicit option', t => {
+  const f = fixture(t);
+  const desktopFolder = join(f.home, 'Bureau personnel');
+  const shortcut = join(desktopFolder, 'echo.desktop');
+  mkdirSync(desktopFolder);
+  writeFileSync(join(f.tools, 'xdg-user-dir'), '#!/bin/sh\nprintf "%s\\n" "$TEST_DESKTOP"\n', { mode: 0o755 });
+  const env = { TEST_DESKTOP: desktopFolder };
+
+  const result = f.install(env, [], true);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Add an Echo shortcut to your desktop/);
+  assert.equal(readFileSync(shortcut, 'utf8'), readFileSync(f.desktop, 'utf8'));
+  assert.ok(lstatSync(shortcut).mode & 0o100);
+
+  rmSync(shortcut);
+  assert.equal(f.install(env).status, 0);
+  assert.equal(existsSync(shortcut), false);
+  assert.equal(f.install(env, ['--desktop']).status, 0);
+  assert.equal(readFileSync(shortcut, 'utf8'), readFileSync(f.desktop, 'utf8'));
+
+  writeFileSync(shortcut, 'another shortcut');
+  const conflict = f.install(env, ['--desktop']);
+  assert.equal(conflict.status, 0);
+  assert.match(conflict.stderr, /Refusing to overwrite/);
+  assert.equal(readFileSync(shortcut, 'utf8'), 'another shortcut');
 });

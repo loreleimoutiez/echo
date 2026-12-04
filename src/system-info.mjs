@@ -123,6 +123,18 @@ export function usageBar(metric, width = 24) {
   return `${'█'.repeat(cells)}${'░'.repeat(width - cells)}  ${Math.round(used * 100)}% used`;
 }
 
+const temperatureThresholds = {
+  CPU: [65, 80, 90],
+  GPU: [60, 75, 85],
+};
+const temperatureColors = ['#005f5f', '#ffd700', '#ff8700', '#ff5f5f'];
+
+export function temperatureBackground(component, celsius) {
+  const thresholds = temperatureThresholds[component];
+  if (!thresholds || !Number.isFinite(celsius)) return;
+  return temperatureColors[thresholds.filter(threshold => celsius >= threshold).length];
+}
+
 export function systemDashboard(info, columns) {
   const lines = systemDetails(info).split('\n');
   const width = Math.max(1, Math.min(28, columns - 13));

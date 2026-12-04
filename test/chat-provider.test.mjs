@@ -159,7 +159,7 @@ test('installed AWF uses the child-only key, shared context and persistence with
     assert.match(nextPrompt, /Saved summary/);
     assert.deepEqual(store.getMessages(f.id).map(row => row.text), ['first turn', 'Offline compatible reply']);
     assert.equal(store.getSession(f.id).summary, 'Saved summary');
-    assert.equal(store.memories(f.cwd, { pending: true })[0]?.text, 'Likes offline tests');
+    assert.equal(store.memories(f.cwd)[0]?.text, 'Likes offline tests');
     const keyless = await f.run('local turn\n/quit\n', {
       ECHO_CHAT_API_KEY: '',
       ECHO_CHAT_BASE_URL: `http://127.0.0.1:${server.address().port}/api/v1`,
