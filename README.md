@@ -1,3 +1,6 @@
+<img width="2172" height="724" alt="echo" src="https://github.com/user-attachments/assets/b0259397-5a80-45da-aa59-370c5c011ba0" />
+
+
 # Echo
 
 Echo is a terminal user interface (TUI) for an AWF-powered work partner that remembers your project context. Open the same project directory to pick up the conversation with its saved vision, reference notes, and relevant memories. You can think through a decision without repeating the background every time.
