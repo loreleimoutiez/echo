@@ -191,7 +191,7 @@ button:disabled { opacity: .6; cursor: default; }
 @media (max-width: 640px) {
   .panels { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, min(43%, 12rem)) minmax(0, 1fr); gap: .45rem; }
   .session-panel { display: flex; }
-  
+
   .session-panel .panel-head { border-bottom: 1px solid var(--edge); }
 }
 

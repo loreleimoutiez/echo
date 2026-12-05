@@ -12,28 +12,31 @@
 <body>
   <header class="top wrap">
     <a class="brand" href="#" aria-label="Echo home"><img src="/echo.svg" width="38" height="38" alt="">echo</a>
-    <nav aria-label="Main"><a href="#workspace">Workspace</a><a href="#voice">Voice</a><a href="#setup">Setup</a><a href="#faq">FAQ</a><a href="https://github.com/loreleimoutiez/echo">GitHub</a><span class="languages" role="group" aria-label="Language"><a href="/" lang="en" aria-current="page">EN</a><a href="/fr" lang="fr">FR</a></span></nav>
+    <nav aria-label="Main"><a href="#workspace">Workspace</a><a href="#voice">Voice</a><a href="#remote">Remote</a><a href="#setup">Setup</a><a href="#faq">FAQ</a><a href="https://github.com/loreleimoutiez/echo">GitHub</a><span class="languages" role="group" aria-label="Language"><a href="/" lang="en" aria-current="page">EN</a><a href="/fr" lang="fr">FR</a></span></nav>
   </header>
   <main>
     <section class="hero wrap" id="workspace">
       <div class="intro">
         <h1>A work partner you can <em>talk to<span>.</span></em></h1>
-        <p class="lead">Echo keeps your project decisions and preferences across sessions, so you can pick up where you left off. Think things through in chat or by voice, with your shells and native Codex tabs alongside.</p>
+        <p class="lead">Echo is a Linux terminal workspace with an assistant that remembers your projects. Chat by text or voice. Open a shell or Codex and Echo stays beside your work.</p>
         <div class="actions"><a class="button primary" href="#setup">Set up Echo</a><a class="button secondary" href="#voice">Explore voice</a></div>
       </div>
       <figure class="preview">
         <div class="terminal" aria-label="Illustration of the Echo workspace">
-          <div class="tabs"><span class="selected">1:build</span><span class="attention">! 2:review</span><span>3:shell</span></div>
+          <div class="preview-bar">
+            <div class="tabs work-tabs"><i class="preview-cup" aria-hidden="true"></i><span class="selected">1:build</span><span class="attention">! 2:review</span></div>
+            <div class="tabs chat-tabs"><i class="preview-cup" aria-hidden="true"></i><span>Echo</span><span>General</span><span class="selected">Notebook</span></div>
+          </div>
           <div class="panes">
             <div class="codex-pane">
               <p class="pane-title">CODEX <span>~/trail-notebook</span></p>
               <p><b>›</b> Run the offline sync tests</p>
-              <p class="muted">• Running the sync suite…</p>
               <p class="mint">✓ 18 tests passed</p>
               <p class="muted">The retry path is covered. The draft stays on disk if the connection drops.</p>
               <p class="composer">› <span>Ask Codex anything</span></p>
             </div>
             <div class="echo-pane">
+              <div class="preview-controls" aria-hidden="true">Settings <span>Workspace</span></div>
               <p><b class="lavender">You</b><br>Morning, Echo. I’ve got a coffee and ten minutes. Where should I pick up?</p>
               <p><span class="voice-reply"><b>Echo</b><span class="voice-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span class="voice-caption">Voice reply</span></span><br>Morning! We decided to keep drafts local. Let’s start with what happens when two people edit the same note.</p>
               <p class="composer">› <span>Talk to Echo</span><i aria-hidden="true"></i></p>
@@ -41,7 +44,7 @@
           </div>
           <div class="status"><span>F2 Dictate</span><span>F3 Call</span><span>F6 Settings</span></div>
         </div>
-        <figcaption>Illustrated workspace preview</figcaption>
+        <figcaption>Work tabs on the left, Echo conversations on the right.</figcaption>
       </figure>
     </section>
     <section class="voice wrap" id="voice" aria-labelledby="voice-title">
@@ -64,9 +67,17 @@
       </div>
     </section>
     <section class="features wrap" aria-label="What you can do with Echo">
-      <article><h2>Work across tabs</h2><p>Keep Echo beside your shell or a native Codex session. See when Codex needs a response and choose which context to share.</p></article>
+      <article><h2>One workspace, several conversations</h2><p>Echo fills the window when you’re chatting. Open a shell or Codex to move General and your project conversations into the panel on the right.</p></article>
       <article><h2>Pick up where you left off</h2><p>Save preferences, project decisions, and the reasons behind them. Review or edit what Echo remembers.</p></article>
       <article><h2>Turn a decision into a task</h2><p>Ask Echo to draft a brief from your discussion. Review it before sending it to a native Codex session.</p></article>
+    </section>
+    <section class="codex-guide wrap" id="remote" aria-labelledby="remote-title">
+      <h2 id="remote-title">Take your Echo workspace with you</h2>
+      <p class="guide-intro">Echo Remote connects your phone to the workspace running on your Linux computer. Pick up the same Echo conversation, with its voice and memory, alongside the Codex sessions already open on the host.</p>
+      <div class="codex-examples">
+        <article><h3>Keep a task moving</h3><p>Write, send voice notes, or call Echo. Explore your host’s folders, open Shell or Codex tabs in the right place, and dictate a task. Codex sessions that need your attention are highlighted in yellow.</p></article>
+        <article><h3>Connect your phone</h3><p>Run <code>echo-tui remote</code> in an Echo Shell. On your private Tailscale network, run <code>tailscale serve 4174</code> in a second terminal. Open the HTTPS address on your phone and enter the access code shown by Echo.</p><a href="https://github.com/loreleimoutiez/echo/blob/main/docs/guide.md#connect-a-phone-with-tailscale">Set up Echo Remote with Tailscale</a></article>
+      </div>
     </section>
     <section class="setup wrap" id="setup" aria-labelledby="setup-title">
       <div><h2 id="setup-title">Install and configure Echo<span>.</span></h2><p class="lead">Install the workspace first. Add a different chat model or voice whenever you’re ready.</p></div>
@@ -94,9 +105,9 @@ cd echo
             <p>The desktop shortcut starts in your home directory. To start in a project, open a terminal in that project folder and run <code>echo-tui</code>. If the command is missing, use <code>~/.local/bin/echo-tui</code> from the same directory.</p>
           </div>
         </details>
-        <details id="first-project"><summary>Try Echo in your first project</summary>
+        <details id="first-project"><summary>Open your first project</summary>
           <div class="step-body">
-            <p>Open Echo in an existing project folder. Send each of these lines as its own message, using your own project details.</p>
+            <p>In Echo, choose <strong>Workspace → New Echo tab</strong> and select an existing project folder. You can also run <code>echo-tui assistant ~/projects/trail-notebook</code> with your project path. Send these lines as separate messages.</p>
             <ul>
               <li><code>/vision Build a notebook that works without internet.</code></li>
               <li><code>/remember We chose to keep drafts local because connections can drop.</code></li>
@@ -123,9 +134,10 @@ ECHO_CHAT_API_KEY=your-api-key</code></pre></div></div></details>
     </section>
     <section class="codex-guide wrap" aria-labelledby="codex-guide-title">
       <h2 id="codex-guide-title">Work with Codex in Echo</h2>
+      <p class="guide-intro">The left cup asks the selected Codex tab what to pick up next. The cup beside Echo opens <strong>Echo tools</strong>, with Watch and the end-of-day recap. Press <kbd>Ctrl-b</kbd>, then <kbd>Shift-R</kbd>, to open that menu from the keyboard.</p>
       <div class="codex-examples">
-        <article><h3>Share the context you choose</h3><p>In <strong>Workspace → Watch</strong>, select a Codex tab and ask it for a summary. Send the prepared request from Codex, then review the summary in Echo. Attach it to your next message if you want Echo to use it.</p><a href="https://github.com/loreleimoutiez/echo/blob/main/docs/guide.md#share-context-from-a-codex-tab">Watch guide</a></article>
-        <article><h3>Save a handover for tomorrow</h3><p>Use <strong>Workspace → End-of-day recap</strong> to gather short updates from ready Codex tabs. Echo saves the recap in the chat. Return to that chat and run <code>/last-recap</code> to pick up the next day.</p><a href="https://github.com/loreleimoutiez/echo/blob/main/docs/guide.md#save-an-end-of-day-recap">Recap guide</a></article>
+        <article><h3>Share the context you choose</h3><p>In <strong>Echo tools → Watch</strong>, select a Codex tab and ask it for a summary. Send the prepared request from Codex, then review the summary in Echo. Attach it to your next message if you want Echo to use it.</p><a href="https://github.com/loreleimoutiez/echo/blob/main/docs/guide.md#share-context-from-a-codex-tab">Watch guide</a></article>
+        <article><h3>Save a handover for tomorrow</h3><p>Use <strong>Echo tools → End-of-day recap</strong> to gather short updates from ready Codex tabs. Echo saves the recap in the chat. Return to that chat and run <code>/last-recap</code> to pick up the next day.</p><a href="https://github.com/loreleimoutiez/echo/blob/main/docs/guide.md#save-an-end-of-day-recap">Recap guide</a></article>
       </div>
       <details class="guide-more"><summary>More in the user guide</summary>
       <ul class="guide-links">
@@ -140,8 +152,9 @@ ECHO_CHAT_API_KEY=your-api-key</code></pre></div></div></details>
       <h2 id="faq-title">Frequently asked questions</h2>
       <div class="steps">
         <details><summary>Is Echo only available on Linux?</summary><div class="step-body"><p>Linux is the supported platform today. The installation guide and desktop launcher are written for Linux. macOS and Windows support haven’t been verified.</p></div></details>
-        <details><summary>Do I need an ElevenLabs account?</summary><div class="step-body"><p>Only if you want to use ElevenLabs for spoken replies, microphone transcription, or voice calls. Text chat and terminal tabs work without an ElevenLabs key. See <a href="#voice-setup">voice setup</a> for the requirements.</p></div></details>
+        <details><summary>Do I need an ElevenLabs account?</summary><div class="step-body"><p>ElevenLabs powers TUI voice and transcription, and voice notes in Echo Remote. Remote calls can use your browser’s speech features. Text chat and terminal tabs work without an ElevenLabs key. See <a href="#voice-setup">voice setup</a> for the requirements.</p></div></details>
         <details><summary>Do I need OpenRouter?</summary><div class="step-body"><p>No. Echo uses your signed-in Codex CLI by default. Echo already has its own persona and memory. With OpenRouter, you can choose a model that brings out the tone and conversational style you want, whether you’re brainstorming, thinking something through, or just chatting. Your native Codex tabs keep using Codex.</p></div></details>
+        <details><summary>Does Echo Remote require Tailscale?</summary><div class="step-body"><p>Echo hosts the remote interface on your computer. Tailscale provides a private HTTPS route from your phone. You can also use another private HTTPS route or open the local page on the computer itself.</p></div></details>
         <details><summary>Can I use Echo with my existing Codex sessions?</summary><div class="step-body"><p>Yes. Open a shell tab in Echo and go to the project directory where you originally worked. Run <code>codex resume</code> from that directory and choose the conversation you want to continue. Echo can also restore tabs from your last workspace and resume the exact conversations when their session IDs are available.</p></div></details>
         <details><summary>What happens to my tabs when I close Echo or restart?</summary><div class="step-body"><p>Closing the terminal window keeps the workspace running in tmux, so reopening Echo brings you back to the same tabs and processes. After a machine restart, Echo reopens the saved tabs in their folders. Shells start fresh, and Codex resumes the matching conversations when their session IDs are available. Otherwise, Codex opens its resume picker.</p></div></details>
         <details><summary>What does Echo store locally?</summary><div class="step-body"><p>Echo stores chat history, memories, and persona settings in a local SQLite database. When you send a message, the configured model provider receives the message and context Echo selects for that turn. With ElevenLabs enabled, it receives the text Echo speaks and the audio you record for transcription.</p></div></details>

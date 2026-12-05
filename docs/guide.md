@@ -15,6 +15,7 @@ Echo is a terminal user interface (TUI) for an AWF-powered work partner and conv
 - [Choose a conversation model](#choose-a-conversation-model)
 - [Voice playback](#voice-playback)
 - [Use Codex by voice](#use-codex-by-voice)
+- [Talk with Echo remotely](#talk-with-echo-remotely)
 - [Usage quotas](#usage-quotas)
 - [Hand off a brief to Codex](#hand-off-a-brief-to-codex)
 - [Share context from a Codex tab](#share-context-from-a-codex-tab)
@@ -22,15 +23,17 @@ Echo is a terminal user interface (TUI) for an AWF-powered work partner and conv
 
 ## Install and update
 
-Make Node.js 22.13 or newer, npm, tmux 3.4 or newer, AWF, and the Codex CLI available on your shell's `PATH`. If you use nvm, select your Node version before running the installer. Run `codex login` for default chat, handoff drafting, and Codex account usage. Compatible chat can run without a Codex login. The workspace was verified with AWF v0.11.10-2-g62550c8.
+On Linux, make Git, Node.js 22.13 or newer, npm, tmux 3.4 or newer, AWF, and the Codex CLI available on your shell's `PATH`. If you use nvm, select your Node version before running the installer. Run `codex login` for default chat, handoff drafting, and Codex account usage. Compatible chat can run without a Codex login.
 
-From the source checkout, run:
+Clone the repository and run the installer:
 
 ```sh
+git clone https://github.com/loreleimoutiez/echo.git
+cd echo
 ./install.sh
 ```
 
-The installer runs `npm ci` in the checkout, installs the command in `$HOME/.local/bin`, and adds **Echo** to your desktop application menu. The launcher is stored in `${XDG_DATA_HOME:-$HOME/.local/share}/applications`. It opens Echo in a terminal in your home directory and uses the tool locations found during installation, including Node installed through nvm.
+The installer works without `sudo`. It runs `npm ci` in the checkout, installs the command in `$HOME/.local/bin`, and adds **Echo** to your desktop application menu. The launcher is stored in `${XDG_DATA_HOME:-$HOME/.local/share}/applications`. It opens Echo in a terminal in your home directory and uses the tool locations found during installation, including Node installed through nvm.
 
 On the first interactive install, Echo offers to put a shortcut on your desktop if it finds a desktop folder. Use `./install.sh --desktop` to add one later or `./install.sh --no-desktop` to skip the prompt. Some desktop environments ask you to allow launching the shortcut on first use.
 
@@ -42,18 +45,47 @@ For direct use from the source checkout, `./start.sh` and `npm start` also launc
 
 ## Use the workspace
 
-The chat and tab bar start with a compact display. In **Settings → Display**,
-turn on **System summary** for disk, memory, and temperatures in the chat
-header, or **Usage quotas** for provider quotas in the tab bar. Both are off by
-default. **Workspace → System** still shows the detailed readings and quotas.
+Echo fills the window when there are no work tabs. As soon as you open a
+Shell or Codex tab, the conversations move to the right-hand panel. Closing
+the last work tab returns Echo to the full window.
+
+**Workspace → New Echo tab** opens a folder conversation in the side panel.
+**General** stays open for everyday conversation and keeps Settings and
+Workspace available. Click a conversation title on the right of the top bar
+to switch. **F9** and **F10** cycle through every chat from the Echo
+panel, including projects hidden when the bar is crowded. Opening the same
+project again selects its existing conversation. The selected chat follows you
+across Shell and Codex tabs. Right-click a project conversation and choose
+**Close project chat** to close that conversation.
+
+### The two cups
+
+The cup on the **work side** asks the selected Codex tab what happened in the
+previous work session and what to start with today. The reply stays in Codex.
+Click the cup, press **Ctrl-b** then **Shift-m**, or press **F11** from the
+Echo panel. You can also type `/morning-recap`. The button is grey outside
+Codex tabs. Echo sends only when the Codex composer is empty and ready.
+
+The cup beside **Echo** on the right opens **Echo tools**. Click it, or press **Ctrl-b**, then
+**Shift-r**. Choose **Watch** to share context from
+one Codex tab, or **End-of-day recap** to save updates from available Codex
+tabs in the selected Echo conversation.
+
+### Display and work tabs
+
+In **Settings → Display**, choose what appears below the chat. Keyboard shortcuts
+and voice playback controls are on by default. System summary, usage quotas, and
+the idle **Ready** label are off by default. Hiding hints or buttons keeps their
+keyboard shortcuts available. **Workspace → System** still shows the detailed
+readings and quotas.
 
 
-Click a tab name in the top tmux bar to switch tabs. Right-click a title and
-choose **Tab outline** to add or clear a color. The tab bar uses an extra row above and below the titles while a tab has an outline. Echo remembers the outline
-with the restored tab. An amber **!** marks a
+Click a tab name in the top tmux bar to switch tabs. New work tabs open after the last tab. To insert a tab at a specific spot, right-click a title and choose **New tab after**. Right-click a title and
+choose **Tab outline** to add or clear a color. The three-row tab bar keeps the same height when you add or clear an outline. Echo remembers the outline
+with the restored tab. An amber background and **!** mark a
 Codex tab with a recognized approval or question prompt. The badge clears once
-the prompt closes. A blue **•** marks a new final reply in another Codex tab.
-Switching to that tab clears the dot. Echo plays a short chime for new replies
+the prompt closes. A blue **•** marks a new final reply in another Codex tab and can appear alongside the
+exclamation mark. Switching to that tab clears the dot. Echo plays a short chime for new replies
 in the background when voice playback is enabled. Toggle it under **Settings →
 Voice → Toggle Codex completion chime**, or run `/codex-chime`.
 
@@ -61,10 +93,11 @@ In a voice call, ask which Codex sessions need you, ask Echo to open the
 waiting session by name, or ask it to read the prompt. Respond to approval
 requests in the Codex tab. You can also ask to hear or summarize a final reply.
 
+### Open tabs and use favorites
+
 In Echo, click **Workspace**
 in the upper right, press **F5**, or type `/workspace`. Click an action or press
-its displayed number. Choose **Shell** or **Echo** to open a new
-tab. Enter or paste a folder path when prompted, or leave the field empty and
+its displayed number. Choose **Shell** or **New Echo tab**. Enter or paste a folder path when prompted, or leave the field empty and
 press Enter to use the current Echo folder. Press Escape to return to the menu.
 Click **☆ Save/remove folder** or press **Ctrl-S** to add or remove the folder in the field.
 Click a saved favorite, or select it with the arrow keys, then press Enter
@@ -88,15 +121,16 @@ Choose **Saved workspaces → Save current workspace** to name a group of tabs.
 Open the whole group or choose one tab from it. Echo switches to matching open
 tabs when possible. The last workspace still restores automatically on launch.
 
-Use `/reload` to restart the Echo interface without closing its Shell or
-Codex tabs. Echo reloads saved conversations and settings. Unsaved interface
-state is lost. Finish or stop audio activity before reloading. From a Shell
-tab inside the workspace, `echo-tui reload` reloads the shared Echo panel even
-if the running Echo version predates `/reload`.
+### Reload, leave, and restore
 
-Choose **Workspace → Leave Echo** or close the terminal window to leave Echo
-running in tmux. Open
-Echo again to return to the same tabs and running processes. Tabs you closed
+Use `/reload` from any Echo conversation or `echo-tui reload` from a Shell tab.
+Both commands restart General and every open project chat in their existing tabs.
+Shell and Codex sessions keep running. Echo reloads saved conversations and
+settings. Unsent drafts and other unsaved interface state are lost. Finish
+ongoing replies and audio activity before reloading.
+
+Close the terminal window or press **Ctrl-b**, then **d**, to leave Echo running
+in tmux. Open Echo again to return to the same tabs and running processes. Tabs you closed
 stay closed. After a machine restart, opening Echo restores the last saved workspace,
 including tab titles and folders. Shell tabs start fresh processes. Echo opens
 a Codex conversation by its exact session ID when available. On Linux it can
@@ -112,22 +146,25 @@ Press Ctrl-b, release it, then press the listed key.
 | --- | --- |
 | t | Open a shell in the active pane's directory |
 | Shift-c | Open native Codex in that directory |
-| e | Open the Echo conversation for that directory |
+| e | Open or select the project chat in the Echo panel for that directory |
 | w | Choose a tab |
 | n / p | Go to the next or previous tab |
 | comma | Rename the current tab |
-| & | Close the current tab |
+| & | Close the current work tab after confirmation |
+| < | Open the current work tab's action menu |
+| > | Switch or close Echo project conversations from a keyboard menu |
+| Ctrl-Left / Ctrl-Right | Widen or narrow the Echo panel by five columns and save its width |
+| Shift-m | Ask the selected Codex tab for a morning recap |
+| Shift-r | Open Echo tools |
 | Shift-q / d | Leave Echo and keep tabs running |
 | Shift-x | Stop Echo and all its tabs after confirmation |
 
 Right-click a tab in the top bar to rename it or swap it with its immediate neighbor. Swapping keeps the active tab selected. In the **Workspace** menu, click a button, use the arrow keys and Enter, or press the number beside an action.
 
-Shell and Codex tabs show the main Echo conversation on the right. Drag the divider to resize the panel. Echo remembers the width across tabs and restarts. The default is 80 columns, and the panel temporarily narrows in small terminals. Click
+Shell and Codex tabs show the selected Echo conversation on the right. Drag the divider to resize the panel. Echo remembers the width across tabs and restarts. The default is 80 columns, and the panel temporarily narrows in small terminals. Click
 the Echo panel to type there, or click the terminal to return to it. You
-can also switch pane focus with **Ctrl-b**, then **o**. The panel shares
-the same draft and active call across terminal tabs. Its project stays
-the one you used to start the workspace. Open a dedicated Echo tab to
-talk about a different project.
+can also switch pane focus with **Ctrl-b**, then **o**. An arrow on the divider points to the pane that receives your typing. The marker beside Echo in the top bar also shows when its panel has focus. The panel shares
+the same draft and active call across terminal tabs. Switch conversation tabs to change projects without leaving your current terminal.
 
 From inside any shell tab, run the following commands to open tabs at specific paths. They also work from an ordinary shell outside Echo to start a workspace with that tab.
 
@@ -141,12 +178,16 @@ Each tab starts with your ordinary operating-system permissions. Use `sudo` inte
 
 ### System information
 
-The Echo tab shows its active profile and a compact summary of disk space, RAM usage, and available CPU and GPU temperatures. The summary refreshes every 15 seconds. Temperature readings use teal, yellow,
-orange, and red backgrounds with contrasting text. The warmer colors begin at
-65, 80, and 90°C for CPU and 60, 75, and 85°C for GPU. These are display bands. Click the summary, choose **System** in **Workspace**, or type `/system` for details. The System panel shows filled bars and numeric percentages for used RAM and disk space, next to the available capacity. Disk space refers to the filesystem that contains the current Echo project. CPU and GPU temperatures appear when Linux exposes a recognized sensor, including a labeled Dell video sensor when a GPU driver sensor is unavailable. The System panel also lists the latest provider quotas, which can be clipped in the top status bar on narrow terminals. Ask in chat with questions such as “What is my CPU temperature?” or “How much
-disk space is left?” Echo reads the relevant values locally and includes them
-in the chat provider request for that turn. Missing sensor readings are
-reported as unavailable.
+If enabled in **Settings → Display**, the system summary appears below the
+chat and refreshes every 15 seconds. Open **Workspace → System** or run
+`/system` for the detailed view. Disk space refers to the filesystem that
+contains the current Echo project. The panel includes usage bars for RAM and
+disk, available CPU and GPU temperatures, and the latest provider quotas.
+
+The warmer temperature bands begin at 65, 80, and 90°C for CPU, and 60, 75,
+and 85°C for GPU. Readings are available when Linux exposes a recognized
+sensor. You can also ask Echo about disk, memory, or temperature in chat.
+Echo includes the relevant measurements in the provider request for that turn.
 
 ### Reset Echo conversations
 
@@ -165,7 +206,7 @@ the reset runs cannot restore deleted conversations.
 
 ### Save an end-of-day recap
 
-Before leaving for the day, choose **Workspace → End-of-day recap**. Echo
+Before leaving for the day, choose **Echo tools → End-of-day recap**. Echo
 asks each ready Codex tab for a short update covering the day's work, blockers,
 and next steps. It skips tabs whose composer is busy or contains a draft.
 Keep Echo open until it saves the recap and lists any tabs it could not reach.
@@ -187,7 +228,7 @@ status text and clears it when you leave the workspace interface.
 ### Echo chat controls
 
 If a chat request fails, click **Retry** or type `/retry` to send it again.
-Choose **Edit message** to put the failed text back into the composer. Echo
+Press **Ctrl-R** to retry from the chat or **Alt-E** to edit the failed message. The **Edit message** button does the same. Echo
 records a turn in the conversation once it receives a usable reply.
 
 Drag across text inside the Echo conversation to copy the selection when you
@@ -208,18 +249,34 @@ when you are at the bottom of the transcript. Ask for the current date or time i
 | F1 or `/help` | Open the command list. Use the same scroll keys inside help |
 | F5 or `/workspace` | Open the workspace launcher |
 | F6 or `/settings` | Open Echo Settings |
+| F7 / F8 | Play, pause, or resume voice / stop voice playback |
+| F9 / F10 | Select the previous or next Echo conversation |
+| F11 | Ask the current Codex tab for a morning recap |
+| F12 | Enter or leave keyboard selection in the chat transcript |
 | ← / →, Home / End | Move within the composer |
 | F2 or `/mic` | Start or stop a recording, or end the listening turn during a call |
 | F3 or `/call` | Start or stop a simulated call |
 | F4 or `/mic-send` | Start a recording or stop and send its transcript directly |
 | Escape | Stop voice input or a call, or close help |
-| Ctrl-C | Cancel active voice activity or an active reply, or close an idle Echo tab |
-| `/quit` | Close the Echo tab |
+| Ctrl-C | Cancel active voice activity or an active reply, or close an idle project chat |
+| `/quit` | Close the selected Echo project chat. General stays open. |
+
+In a Shell tab, drag over text and release the mouse. tmux copies the
+selection to its buffer and Echo sends it to the desktop clipboard when
+available. The selection highlight clears after the copy.
 
 Paste text using your terminal's paste shortcut, often **Ctrl-Shift-V** on
 Linux. In Echo's tmux workspace, **Ctrl-b**, then **]**, pastes the tmux
 buffer. Pasted multiline messages stay in the composer until you press Enter.
-Paths can also be pasted into the import and directory fields.
+Paths can also be pasted into the import and directory fields. Use Left and
+Right, Home and End, Backspace, and Delete to edit at the cursor. In the
+folder picker, Up and Down select favorite folders and Ctrl-S saves or removes
+the current path.
+
+Press **F12** to select text in the visible transcript. Move with the arrows,
+press **Space** to start a selection, extend it with the arrows, and press
+**Enter** to copy. Press **Escape** to cancel. Scroll to the passage first if
+it is outside the visible transcript.
 
 You can compose the next message while Echo is working and send it when Echo is ready.
 `/handoff-edit` gives your editor the terminal and returns to the chat when the editor exits.
@@ -248,14 +305,19 @@ Projects are keyed by the starting directory. Open Echo from the same project ro
 
 ## Customize the theme
 
-Open **Settings → Theme** to see 26 color pairs in one list. Click a button or use the arrow keys and Enter. Echo marks the active preset and shows an **Applied** confirmation in the footer. You can keep trying presets from the same screen.
+Open **Settings → Theme** for eight dark and five light palettes inspired by
+[VS Code color themes](https://code.visualstudio.com/docs/configure/themes).
+Click a preset or use the arrow keys and Enter. Echo marks the active preset
+and applies it immediately across the chat, composer, tabs, menus, status
+indicators, voice animation, and supported fenced code blocks. The same palette
+sets the Shell and Codex default foreground, background, and 16 ANSI colors.
+Programs that explicitly request their own RGB or extended indexed colors can
+still display them. If a running Codex pane retains RGB backgrounds that would
+make its default text unreadable, Echo uses the inverse palette in that pane
+while the rest of the workspace keeps the selected theme.
 
-**Invert colors** swaps the two main colors. Its button shows **on** or **off**, and Echo saves the orientation across restarts. Select **Custom accent** to enter a hex color, or **Restore preset accent** to return to the default accent. The command equivalents are `/theme <name>`, `/theme-invert`, and `/theme-accent <color|default>`. Saved names from the previous palette list fall back to Honey.
-
-Each pair has its own panel, tab, and syntax colors. Echo recomputes them for
-the inverted background and highlights fenced code when the language is known.
-
-The chat and native terminal panes share the theme's default background. Programs that draw their own backgrounds can override it. Color depth depends on the terminal, and Echo adjusts foregrounds where needed to keep text readable.
+Use `/theme <name>` to select a preset by name, or `/theme` to see the
+current one. Removed preset names fall back to **Graphite**.
 
 ## Personality and lorebooks
 
@@ -410,7 +472,7 @@ greeting text to ElevenLabs. The recording is stored alongside Echo’s database
 
 ### Microphone input and simulated calls
 
-These controls are available in fullscreen Echo chat. F1 or `/help` lists
+These controls are available from the Echo chat panel. **F1** or `/help` lists
 them.
 
 - **F2** or `/mic` starts recording. Repeat the control to stop and
@@ -447,15 +509,15 @@ Echo responds using its active personality and the context of the conversation.
 
 ## Usage quotas
 
-The Echo workspace shows the remaining percentage for the Codex usage window closest to its limit, alongside its duration. Echo checks when the tab opens and every five minutes using the Codex app server's account rate-limit read, including when Echo chat uses OpenRouter. Use `/quota` to refresh and show all available windows, including from chat outside tmux. The indicator shows “Codex quota unavailable” if Echo cannot obtain valid window data.
+Enable **Usage quotas** in **Settings → Display** to show percentages below the chat. The Codex indicator shows the remaining percentage for the Codex usage window closest to its limit, alongside its duration. Echo checks when the tab opens and every five minutes using the Codex app server's account rate-limit read, including when Echo chat uses OpenRouter. Use `/quota` to refresh and show all available windows, including from chat outside tmux. **Workspace → System** and `/quota` report unavailable quota data.
 
-With OpenRouter chat, the status bar and `/quota` show the percentage left
+With OpenRouter chat, the optional chat footer and `/quota` show the percentage left
 for a chat key with a spending limit, or the key's total usage in dollars
 if it has no limit. To show the account-wide credit percentage instead,
 set `ECHO_OPENROUTER_MANAGEMENT_KEY` in `.env.local`. Echo uses that key
 only for the OpenRouter credits endpoint.
 
-With a configured ElevenLabs voice ID, the status bar also shows the
+With a configured ElevenLabs voice ID, the optional chat footer also shows the
 percentage remaining in the subscription allowance reported for your API key.
 Echo refreshes it every five minutes and on `/quota`. If the key cannot read
 subscription details, the indicator shows that the quota is unavailable.
@@ -469,7 +531,7 @@ Use `/handoff [focus]` to ask Echo to draft a Codex brief from the current conve
 | `/handoff-preview` | Show the exact multiline brief and its target |
 | `/handoff-edit` | Edit the brief in a private temporary file, then preview the saved text |
 | `/handoff-target <path>` | Select an existing directory and preview its resolved path. Relative paths start at the chat project. |
-| `/handoff-send` | Send the brief as the opening prompt in a new interactive Codex tab or tile with your normal CLI permissions |
+| `/handoff-send` | Send the brief as the opening prompt in a new interactive Codex tab with your normal CLI permissions |
 | `/handoff-cancel` | Discard the draft |
 
 Editing uses the executable named by `VISUAL`, then `EDITOR`, or defaults to `vi`. Briefs must be valid UTF-8 and fit within 16,000 bytes. Only `/handoff-send` opens Codex. A successful launch clears the draft. If launch fails, you can preview, edit, or retry it.
@@ -486,11 +548,159 @@ Say “Read the latest reply from Codex” to hear the exact saved reply, or
 selected native session's saved response when available. Use Watch to provide
 other context for Echo's own opinion.
 
+## Talk with Echo remotely
+
+Echo Remote is opt-in. The browser connects to the General conversation
+on your Echo computer. It shares General's personality, history, memories,
+lorebooks, and configured chat provider. You can also listen to native Codex
+session status and saved final answers.
+
+### Start Echo Remote on the host
+
+1. Open Echo on Linux. In a dedicated **Shell** tab inside Echo, run
+   `echo-tui remote`. Leave the tab running and keep the computer awake.
+2. Open `http://127.0.0.1:4174` in a browser **on the host** and enter the
+   temporary access code printed in the Shell. This local test works without
+   Tailscale. If port 4174 is already in use, run `echo-tui remote 4175` and
+   substitute port 4175 in the addresses and commands below.
+
+### Connect a phone with Tailscale
+
+1. [Install Tailscale on the Linux host](https://tailscale.com/docs/install/linux)
+   and on the phone. Sign in on both devices and verify that both appear in
+   the same private Tailscale network. Enable Tailscale on the phone.
+2. With `echo-tui remote` still running, open a **second** terminal on the
+   Linux host and run `tailscale serve 4174`. If Tailscale reports a permission
+   error, run `sudo tailscale serve 4174` on the host. If it prints a link to
+   enable HTTPS, complete that step. Keep the Serve command running.
+3. On the phone, open the **HTTPS** URL printed by Tailscale Serve. The
+   `http://127.0.0.1:4174` address only works on the Echo computer. Enter the
+   Echo access code and choose **Se connecter**. On a device you control,
+   **Mémoriser cet appareil** keeps that browser signed in for 30 days.
+4. Echo Remote defaults to French. Choose **English** in the options menu
+   if you prefer. Write a message or tap the handset button to call Echo.
+   Grant microphone access when the browser asks for it. Echo starts
+   listening again when its reply finishes.
+
+Echo Remote is served by your Echo computer. Tailscale Serve provides the
+private HTTPS connection and is optional if you already have another private
+HTTPS route to the host. Keep access limited to your authorized devices and
+users. Use [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+for this setup and leave public sharing disabled.
+
+### Troubleshoot the connection
+
+- If the phone cannot load the site, first open the loopback address on the
+  Linux host to confirm the Echo listener is running. Then check that Tailscale
+  is connected on both devices and use the exact HTTPS URL from Serve.
+- If `tailscale serve status` says `No serve config` while the Serve terminal
+  is still open, try `tailscale serve status --json`. A foreground HTTPS
+  proxy can appear under `Foreground`. The proxy target may be HTTP on
+  loopback even though the address you open on the phone is HTTPS.
+- If the page loads but the code is rejected after a restart, use the new
+  code printed by Echo Remote. A browser already signed in with **Remember
+  this device** can stay connected across restarts.
+
+**Open tabs** lists General, Echo project chats, Shells and Codex tabs already
+open in that workspace. The visible page checks for updates every five seconds.
+Use **Actualiser** to check immediately. A working
+indicator identifies Codex sessions running a turn. The page uses the current
+Echo theme and automatically updates it while the page is open. Select a Codex tab, then
+**Read Codex reply** to show and hear its latest answer. Responses scroll
+inside the conversation panel so call controls stay visible. The text composer
+sends a silent reply to General. Press **Enter** to send or **Shift+Enter**
+for a new line. The conversation panel opens with the latest 30 messages.
+
+To put Echo on your phone’s home screen, open the HTTPS page in the browser
+and use its install or add-to-home-screen action. The shortcut uses the Echo
+icon and opens at the same private address.
+
+Echo Remote uses the same local knowledge as the TUI. When a question
+matches a known topic, both interfaces can include memories or lorebook
+entries saved in another project. New memories proposed during remote
+conversations follow the same automatic or review-before-saving setting.
+
+### Text, voice notes and calls
+
+Write in the message field to chat silently, or use the microphone button beside the composer, record, then
+choose **Terminer**. You can listen to the recording before you send it or
+discard it. Echo transcribes it with ElevenLabs and adds the recording and
+transcript to the General conversation. When ElevenLabs playback is enabled,
+Echo's voice reply is also available to replay in the thread. Voice notes
+can be up to 90 seconds and 4 MB. Echo stores the recordings on the host
+alongside the General transcript. Resetting that conversation history also
+removes its stored audio.
+
+Choose **Appeler Echo** to use the live call. Echo alternates between
+listening and speaking. On a narrow screen, **Onglets** opens the full-screen session directory.
+Search by tab name or type, or select a Codex session to return to the thread.
+
+During calls, the browser transcribes the microphone input. Browser support varies, and
+recognition can send audio to the browser's speech provider. Echo uses your
+configured ElevenLabs voice for chat replies when available and falls back
+to the browser's voice otherwise. Codex status and final answers use the
+browser's voice. Turning off Echo voice playback on the host keeps remote
+chat replies silent.
+
+Open **Options → Quotas d’utilisation** to see the last Codex, OpenRouter
+and ElevenLabs balances reported by the host. A yellow Codex row indicates
+that the session needs an answer or approval. An unknown status means
+Echo could not identify the state of that pane.
+
+### Explore the host
+
+Open **Dossiers** from the session directory or choose **Explorer les
+dossiers** from the top menu. Echo reads the host filesystem one folder at a
+time, including hidden entries. Use **Parent**, a favorite, the home folder,
+or **/** to navigate. You can also enter a path. Echo lists only the folders
+the host user can read and traverse, using that user's normal permissions.
+The explorer shows file names and directory structure. It does not open or
+modify a file.
+
+Ask Echo in your own words where you are, to explore another folder, or to
+open a Shell or Codex tab there. Echo interprets the request using the
+displayed directory and the open sessions. It asks for a more specific
+target when needed, and reads back the directory before opening a tab by
+voice. Exploring a directory leaves the working directory of existing
+terminals intact.
+
+### Work in a Codex session from your phone
+
+Say **Open Codex in Atlas** to start a new session in a saved favorite folder,
+or **Resume Codex Atlas** to reopen a saved Codex session with an exact session
+ID. In French, say **Ouvre Codex dans Atlas** or **Reprends Codex Atlas**.
+**Open Codex** uses General's directory.
+
+1. Say **List sessions**, then **Select session 2** or **Select session Atlas**.
+   In French, say **Liste les sessions**, then **Choisis la session deux**.
+2. Say **Ask Codex** followed by your task, or **Demande à Codex** followed by
+   your task in French. Echo reads the message, session, and directory back.
+   Say **Confirm** or **Cancel**. If the composer is busy, waiting for input,
+   or contains a draft, Echo keeps your message pending. Say **Confirm** again
+   once the composer is free. Remote drafts expire after ten minutes.
+3. Say **Read session 2** to hear the last saved answer. Say **Read the prompt
+   from session 2** or **Lis la demande de la session deux** to hear a current
+   question or permission request.
+4. For a supported one-time permission menu, say **Approve once** or
+   **Decline approval**. In French, say **Autorise une fois** or **Refuse
+   l’autorisation**. Echo reads back the prompt and proposed decision. Say
+   **Confirm** to apply it if the same prompt is still visible. Other menus
+   and questionnaires can be handled directly in the native Codex session.
+
+Successful chats with Echo are stored in General's conversation history.
+Use `/history` in the TUI to see them. Remote Codex messages appear in
+their native session. Stop the listener with **Ctrl-C** in its Shell tab.
+Codex sessions stay open.
+On the HTTPS page, check **Mémoriser cet appareil** before connecting
+to stay signed in on that browser for 30 days, including after a listener
+restart. Echo uses a secure browser cookie for this access. Choose **Se déconnecter** to remove it, or use the access code for one visit. Each
+listener restart generates a new code for signing in from another browser.
+
 ## Share context from a Codex tab
 
 Use `/tabs` to find the Codex tab's index, then `/capture <index>` to attach its recent terminal output to your next message. For a smaller excerpt, copy the passage you want to discuss into your Echo message. You can ask for a second opinion, a question to raise, or an explanation of what Codex just did.
 
-Open **Workspace → Watch**, or type `/watch` in fullscreen Echo, and select
+Open **Echo tools → Watch**, or type `/watch` in the Echo chat panel, and select
 a Codex tab. Choose **Ask Codex for a summary** and make sure its composer is
 empty. Click **Paste request** in Echo or press Enter there. Echo pastes the
 request into that pane and focuses Codex so you can send it. Echo shows the
@@ -513,3 +723,30 @@ Echo stores its conversations, summaries, personality, preferences, memories, an
 The model provider receives the current message, the local clock and time zone, and the context Echo selects for that turn. For questions about system readings, it also receives the relevant measurements. That can include your personality, profile, project brief, relevant memories and lorebook entries, the rolling summary, recent messages, and terminal output you explicitly attach with `/capture <index>`. `/tabs` lists the available indices. Long conversations are shortened in the provider request so the current message fits, while the stored transcript stays intact. ElevenLabs receives the reply text when Echo plays a response and the recorded audio when Echo transcribes dictation or a call turn. Submitted transcripts go to the configured chat provider as messages.
 
 With the default provider, AWF launches a read-only Codex session in the background. The compatible chat provider works from the context Echo supplies. Native Codex tabs use their ordinary CLI permissions and history.
+
+### Spoken workspace and settings actions
+
+Use a call or direct dictation to issue a spoken action. Say **Voice help** for
+examples. To start listening automatically when the General chat first opens,
+set `ECHO_VOICE_AUTOSTART=1` in your local Echo environment. This opts in to
+microphone capture at startup and replaces the prerecorded greeting. Say
+**End the call** to stop. A call listens again after playback finishes.
+
+- Say **Where am I?**, **List open tabs**, **Switch to General**, or
+  **Close tab 3**. Echo reads the target back before closing it. General stays
+  open. **Open shell in /path/to/project** and **Open Echo chat in /path/to/project**
+  use the current folder if you leave the path out.
+- Say **Codex status** to hear whether each Codex tab is working, ready, waiting
+  for input, holding a draft, or unavailable. Dictation, Watch and recaps send
+  only when Echo recognizes a ready composer. If Codex is working when you
+  confirm dictation, Echo keeps the message. Confirm again when ready.
+- Say **Request a Watch summary**, **Read Watch summary**, or **Attach Watch
+  summary** with the relevant Codex tab selected. Say **End-of-day recap** to
+  collect recaps from available Codex tabs.
+- Say **List settings**, **Read voice settings**, **Set volume to 150 percent**,
+  **Change theme to Graphite**, or **Hide usage quotas**.
+- Say **Run** followed by a supported Echo command and its arguments, without
+  the slash. Examples include **Run memory**, **Run memory-mode review**,
+  **Run persona-import /path/to/persona.json**, **Run lorebooks**, **Run documents**,
+  **Run discord off**, and **Run morning-recap**. Echo reads the result and asks
+  for confirmation before removing saved material or resetting conversations.
