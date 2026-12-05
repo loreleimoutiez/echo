@@ -132,14 +132,10 @@ try:
         resize(25, 90)  # Materialize the row after Blessed reuses cells from Workspace.
         expect(b'Personality')
         key(b'\t\t\t\r')
-        expect(b'Invert colors: off')
-        expect(b'Lagoon')
-        key(b'\x1b[<0;5;6M\x1b[<0;5;6m')
+        expect(b'Blue Hour')
+        key(b'\x1b[<0;5;3M\x1b[<0;5;3m')
         resize(26, 89)
-        expect(b'Applied: Lagoon')
-        key(b'\x1b[<0;5;2M\x1b[<0;5;2m')
-        resize(25, 89)
-        expect(b'Invert colors: on')
+        expect(b'Applied: Blue Hour')
         key(b'\x1b')
         key(b'\x1b')
         clear()
@@ -185,12 +181,12 @@ try:
         key(b'Retry once\r')
         expect(b'did not finish in time')
         expect(b'[ Retry ]')
-        key(b'\x1b[<0;5;25M')
+        key(b'\x12')  # Ctrl-R retries
         expect(b'Offline reply')
         key(b'Edit this\r')
         resize(25, 89)
         expect(b'[ Edit message ]')
-        key(b'\x1b[<0;16;25M')
+        key(b'\x1be')  # Alt-E edits the failed message
         key(b' now\r')
         with sqlite3.connect(os.path.join(os.environ['ECHO_DATA_DIR'], 'echo.sqlite')) as db:
             end = time.monotonic() + 5

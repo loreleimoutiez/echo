@@ -129,10 +129,10 @@ const temperatureThresholds = {
 };
 const temperatureColors = ['#005f5f', '#ffd700', '#ff8700', '#ff5f5f'];
 
-export function temperatureBackground(component, celsius) {
+export function temperatureBackground(component, celsius, palette = temperatureColors) {
   const thresholds = temperatureThresholds[component];
   if (!thresholds || !Number.isFinite(celsius)) return;
-  return temperatureColors[thresholds.filter(threshold => celsius >= threshold).length];
+  return palette[thresholds.filter(threshold => celsius >= threshold).length];
 }
 
 export function systemDashboard(info, columns) {

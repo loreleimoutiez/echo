@@ -45,8 +45,9 @@ export function createWorkspaceVoice({ audio, status, insert, submit, autoVoice,
         signal.throwIfAborted();
         if (call || autoVoice()) {
           status(call ? 'Call · Preparing or playing reply…' : 'Preparing or playing reply…');
-          await audio.speak(reply, { languageCode: null });
+          await audio.speak(typeof reply === 'string' ? reply : reply.reply, { languageCode: null });
         }
+        if (reply?.endCall) return reply.afterCall;
       } while (call);
     } catch (error) {
       if (!signal.aborted) report(error.message);
@@ -58,9 +59,14 @@ export function createWorkspaceVoice({ audio, status, insert, submit, autoVoice,
   function start(call, send = false) {
     const current = { call, send, controller: new AbortController() };
     session = current;
-    current.done = run(current).catch(error => report(error.message)).finally(() => {
+    current.done = run(current).then(afterCall => {
       session = undefined;
       status('');
+      return afterCall?.();
+    }).catch(error => {
+      session = undefined;
+      status('');
+      report(error.message);
     });
   }
 

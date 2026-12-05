@@ -7,18 +7,22 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { droppedPDFs, readChatPDF } from './chat-document.mjs';
+import { dockConversations, openDockConversation, reloadDockConversations } from './dock-conversations.mjs';
 import { collectDailyRecaps } from './daily-recap.mjs';
 import { contextFor, serializeContext } from './assistant-context.mjs';
 import { customizationCommands, customizationHelp } from './chat-customization.mjs';
 import { handoffCommands, handoffHelp } from './handoff.mjs';
 import { createWorkspaceChatUI } from './workspace-chat-ui.mjs';
+import { workspaceActions } from './remote-directories.mjs';
+import { createSpokenActions } from './spoken-actions.mjs';
 import { createWorkspaceVoice } from './workspace-voice.mjs';
 import { systemDetails, systemInfo, systemSummary } from './system-info.mjs';
-import { isAccent, savedTheme, themes, tmuxThemeCommands } from './theme.mjs';
-import { clearEchoCopyMode, confirmConversationReset, maxVoiceVolume, parseVoiceVolume, resetWarning, resetInstruction, tmuxArgument, workspaceDirectory, workspaceTabArgs } from './workspace-controls.mjs';
-import { codexComposerReady, codexNeedsInput, createCodexVoice, lastCodexCompletion, lastCodexReply } from './codex-voice.mjs';
+import { chatTabStatusCommands, needsNativeContrast, resolveTheme, savedTheme, themes, tmuxThemeCommands } from './theme.mjs';
+import { clearEchoCopyMode, confirmConversationReset, maxVoiceVolume, parseVoiceVolume, resetPhrase, resetWarning, resetInstruction, tmuxArgument, workspaceDirectory, workspaceTabArgs } from './workspace-controls.mjs';
+import { codexActivityLabel, readCodexActivity, readCodexPrompt, sendToCodex, codexNeedsInput, createCodexVoice, lastCodexCompletion, lastCodexReply } from './codex-voice.mjs';
 import { codexProcess, savedTabArgs } from './workspace-restore.mjs';
 import { prepareWatchSummary, readWatchSummary } from './watch-summary.mjs';
+import { copyToDesktop } from './clipboard.mjs';
 import { Audio } from './audio.mjs';
 import { isOpenRouter, readOpenRouterQuota } from './openrouter-quota.mjs';
 import { createDiscordActivity, validDiscordId } from './discord-activity.mjs';
@@ -30,6 +34,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const controls = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 const printPlain = (text = '') => console.log(String(text).replace(controls, ''));
 const commands = `/help                  Show chat and workspace shortcuts
+/morning-recap         Ask the active Codex tab for a morning handover
 /last-recap            Read the last end-of-day recap for this chat
 /history               Show recent messages for this project
 /clear                 Clear the visible chat while keeping its history
@@ -67,18 +72,18 @@ ${handoffHelp}
 /speak                 Play the last Echo reply using ElevenLabs
 F7                     Play, pause, or resume voice
 F8                     Stop voice playback
+F9 / F10               Previous / next Echo conversation
+F11                    Request a morning recap in the active Codex tab
 /voice                 Toggle automatic voice playback
 /voice-playback        Toggle all Echo voice playback
 /codex-chime           Toggle the Codex completion chime
 /welcome-voice         Toggle the prerecorded startup greeting
 /welcome-generate      Generate and save the ElevenLabs startup greeting
 /quota                 Refresh provider usage
-/quit                  Close this chat tab
+/quit                  Close this chat tab if it is not General
 /reset-conversations   Clear all Echo conversations after confirmation
 /system                Show disk, memory, and available temperatures
 /theme [name]          View or select a color theme
-/theme-accent [color]  View or set a custom hex accent
-/theme-invert          Swap the theme background and text colors
 /workspace             Open the workspace launcher (F5)
 
 Ctrl-b t opens a shell, Ctrl-b Shift-c opens Codex, Ctrl-b e opens Echo,
@@ -187,6 +192,7 @@ async function ask(request, cwd, signal, compatible, key) {
   const env = { ...process.env, AWF_AUDIT_LOG: 'off' };
   delete env.ELEVENLABS_API_KEY;
   delete env.ECHO_CHAT_API_KEY;
+  delete env.ECHO_OPENROUTER_MANAGEMENT_KEY;
   try {
     let workflow = workflowPath;
     let args = [];
@@ -248,17 +254,159 @@ function tmux(args, socket = process.env.ECHO_TMUX_SOCKET) {
   return result.stdout;
 }
 
-export async function chat({ welcome = false } = {}) {
+function loadChatEnvironment() {
   for (const name of ['.env.local', '.env']) {
     const file = path.join(root, name);
     if (existsSync(file)) process.loadEnvFile(file);
   }
+}
+
+function workspaceConversationId(cwd, projectInGeneralDirectory = false) {
+  return `workspace-${createHash('sha256').update(projectInGeneralDirectory ? `project:\0${cwd}` : cwd).digest('hex')}`;
+}
+
+function saveConversationTurn({ store, cwd, id, generation, line, file, voiceNote, session, context, request, response }) {
+  let savedCount = 0;
+  let updatedCount = 0;
+  let state, userId, source;
+  store.transaction(() => {
+    if (store.conversationGeneration() !== generation) throw Error('Echo conversations were reset.');
+    const summaryUnchanged = store.getSession(id).summary === session.summary;
+    userId = store.message(id, 'user', line);
+    source = store.message(id, 'assistant', response.reply);
+    if (voiceNote) store.saveMessageAudio(userId, voiceNote.type, voiceNote.bytes);
+    for (const document of file ? (Array.isArray(file) ? file : [file]) : []) {
+      if (!document.pages) continue;
+      const documentId = createHash('sha256').update(JSON.stringify([cwd, document.name, document.pages])).digest('hex').slice(0, 12);
+      store.saveProjectDocument(cwd, documentId, document, source);
+    }
+
+    if (summaryUnchanged && typeof response.summary === 'string') {
+      store.summary(id, response.summary.slice(0, 3000));
+    }
+    state = store.memoryMode() === 'auto' ? 'active' : 'pending';
+    for (const proposal of Array.isArray(response.memories) ? response.memories.slice(0, 3) : []) {
+      if (!['personal', 'project'].includes(proposal?.scope) || typeof proposal.text !== 'string'
+        || !proposal.text.trim() || proposal.text.length > 3000) continue;
+      if (proposal.replaces) {
+        const target = context.memories.find(memory => memory.id === proposal.replaces && memory.scope === 'project');
+        const current = target && store.memory(target.id);
+        if (state === 'active' && proposal.scope === 'project' && current?.cwd === cwd
+            && current.state === 'active' && current.text === target.text && current.text !== proposal.text.trim()) {
+          try {
+            store.editMemory(current.id, proposal.text);
+            updatedCount++;
+          } catch { /* A duplicate or concurrent edit leaves the original memory intact. */ }
+        }
+        continue;
+      }
+      const saved = store.saveMemory(proposal.text, { scope: proposal.scope, cwd, state, source });
+      if (saved.changed) savedCount++;
+    }
+    const sent = JSON.parse(request);
+    store.set(`lastReferences:${id}`, JSON.stringify(sent.references));
+    store.set(`lastMemories:${id}`, JSON.stringify(sent.memories.map(({ id, scope }) => ({ id, scope }))));
+  });
+  return { savedCount, updatedCount, state, userId, source };
+}
+
+export function remoteConversationHistory(cwd) {
+  loadChatEnvironment();
+  const directory = path.resolve(cwd, process.env.ECHO_DATA_DIR || path.join(root, '.data'));
+  if (!existsSync(path.join(directory, 'echo.sqlite'))) return [];
+  const store = new Store(directory);
+  try {
+    return store.recentMessages(workspaceConversationId(cwd), 30)
+      .map(({ role, text, audioId }) => ({ role, text, ...(audioId ? { audioId } : {}) }));
+  } finally {
+    store.close();
+  }
+}
+
+export function remoteConversationAudio(cwd, id) {
+  loadChatEnvironment();
+  const directory = path.resolve(cwd, process.env.ECHO_DATA_DIR || path.join(root, '.data'));
+  if (!existsSync(path.join(directory, 'echo.sqlite'))) return;
+  const store = new Store(directory);
+  try {
+    return store.messageAudio(workspaceConversationId(cwd), id);
+  } finally {
+    store.close();
+  }
+}
+
+export async function remoteConversation(cwd, line, signal, playVoice = true, voiceNote, navigation) {
+  loadChatEnvironment();
+  const provider = process.env.ECHO_CHAT_PROVIDER ?? 'codex';
+  const key = process.env.ECHO_CHAT_API_KEY?.trim() ?? '';
+  const store = new Store(path.resolve(cwd, process.env.ECHO_DATA_DIR || path.join(root, '.data')));
+  try {
+    const id = workspaceConversationId(cwd);
+    const generation = store.conversationGeneration();
+    const session = store.session(id, 'Echo', cwd);
+    const audio = new Audio(store, { english: true });
+    if (voiceNote) {
+      const ext = { 'audio/webm': 'webm', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg' }[voiceNote.type];
+      line = await audio.transcribeFile(new File([voiceNote.bytes], 'voice.' + ext, { type: voiceNote.type }), null, signal);
+      if (line.length > 16000) throw Error('The transcript is too long.');
+    }
+    const compatible = compatibleOptions(provider, key);
+    const context = contextFor(store, session, line);
+    context.workspaceAccess = false;
+    if (navigation) {
+      context.remoteWorkspace = {
+        directory: navigation.directory,
+        selected: navigation.tabs.find(tab => tab.pane === navigation.selectedPane)?.name,
+        tabs: navigation.tabs.map(({ name, index, kind, state }) => ({ name, index, kind, state })),
+      };
+    }
+    const request = serializeContext(context);
+    const response = await ask(request, cwd, signal, compatible, key);
+    signal.throwIfAborted();
+    const action = response.remoteAction;
+    if (navigation && workspaceActions.has(action?.kind)) {
+      const field = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit).toWellFormed() : undefined;
+      return { reply: response.reply, remoteAction: {
+        kind: action.kind, target: field(action.target, 512), message: field(action.message, 4000),
+      } };
+    }
+    const { userId, source } = saveConversationTurn({
+      store, cwd, id, generation, line, voiceNote, session, context, request, response,
+    });
+    const reply = response.reply;
+    const note = voiceNote ? { transcript: line, userAudioId: userId } : {};
+    if (!playVoice || !audio.voiceEnabled || !process.env.ELEVENLABS_API_KEY) {
+      return { reply, playback: playVoice && audio.voiceEnabled, ...note };
+    }
+    try {
+      const speak = reply.slice(0, 10000).toWellFormed();
+      const clip = await audio.synthesize(speak, null, signal);
+      signal.throwIfAborted();
+      if (clip.length) store.saveMessageAudio(source, 'audio/mpeg', clip);
+      return { reply, playback: true, ...(clip.length ? { audio: clip.toString('base64'), audioId: source } : {}), ...note };
+    } catch (error) {
+      signal.throwIfAborted();
+      return { reply, playback: true, ...note };
+    }
+  } finally {
+    store.close();
+  }
+}
+
+export async function chat({ welcome = false, project = false } = {}) {
+  loadChatEnvironment();
   const provider = process.env.ECHO_CHAT_PROVIDER ?? 'codex';
   const key = process.env.ECHO_CHAT_API_KEY?.trim() ?? '';
   const managementKey = process.env.ECHO_OPENROUTER_MANAGEMENT_KEY?.trim();
   delete process.env.ECHO_OPENROUTER_MANAGEMENT_KEY;
   delete process.env.ECHO_CHAT_API_KEY;
   const cwd = process.cwd();
+  const dockSocket = process.env.ECHO_DOCK_SOCKET;
+  const inDock = Boolean(dockSocket && path.basename(process.env.TMUX?.split(',')[0] || '') === dockSocket);
+  const dockRun = args => tmux(args, dockSocket);
+  const protectedGeneral = inDock && !project;
+  const generalCloseMessage = 'General stays open. Close the terminal window to leave the workspace running.';
+  const generalDirectory = project && inDock ? dockConversations(dockRun).find(tab => !tab.project)?.directory : undefined;
   const store = new Store(process.env.ECHO_DATA_DIR || path.join(root, '.data'));
   for (const [key, previous, previousDefault] of [
     ['workspacePersona', 'identity', DEFAULT_IDENTITY],
@@ -267,7 +415,7 @@ export async function chat({ welcome = false } = {}) {
     const saved = store.get(previous);
     if (!store.get(key) && saved && saved !== previousDefault) store.set(key, saved);
   }
-  const id = `workspace-${createHash('sha256').update(cwd).digest('hex')}`;
+  const id = workspaceConversationId(cwd, project && generalDirectory === cwd);
   let generation = store.conversationGeneration();
   store.session(id, 'Echo', cwd);
   const messages = store.getMessages(id);
@@ -288,11 +436,16 @@ export async function chat({ welcome = false } = {}) {
     input.close();
     void presence.close();
   }
+  function requestClose() {
+    if (protectedGeneral) ui?.status(generalCloseMessage);
+    else shutdown();
+  }
+
   function interrupt() {
     if (voice?.cancel()) return;
     if (turn) turn.abort();
     else if (audio.controller) audio.stopPlayback();
-    else shutdown();
+    else requestClose();
   }
   const audio = new Audio(store, {
     english: interactive,
@@ -312,6 +465,7 @@ export async function chat({ welcome = false } = {}) {
     }
   }
   const presence = createPresence({
+    status: project && inDock ? null : undefined,
     autoQuota: true,
     voiceEnabled: customVoiceConfigured,
     readVoice: signal => audio.remainingQuota(signal),
@@ -345,23 +499,36 @@ export async function chat({ welcome = false } = {}) {
     });
   }
 
-  function sendCodexMessage(tab, message) {
-    const screen = tmux(['capture-pane', '-p', '-e', '-t', tab.pane]);
-    const cursor = tmux(['display-message', '-p', '-t', tab.pane, '#{pane_in_mode} #{cursor_y}']).trim();
-    const row = /^0 (\d+)$/.exec(cursor)?.[1];
-    if (row === undefined || !codexComposerReady(screen, Number(row))) return false;
-    const buffer = `echo-msg-${createHash('sha256').update(tab.pane + String(Date.now())).digest('hex').slice(0, 12)}`;
-    tmux(['set-buffer', '-b', buffer, '--', tmuxArgument(message.replace(controls, '')),
-      ';', 'paste-buffer', '-p', '-d', '-b', buffer, '-t', tab.pane, ';', 'send-keys', '-t', tab.pane, 'Enter']);
-    return true;
+  function syncDockSize() {
+    tmux(['run-shell', '-b', 'echo-tui _dock-resize sync']);
+  }
+
+  const codexState = tab => readCodexActivity(tmux, tab.pane);
+
+  const sendCodexMessage = (tab, message) => sendToCodex(tmux, tab.pane, message);
+
+  let chatTabs = [];
+
+  function morningRecap(target, report = target ? message => tmux(['display-message', message]) : print) {
+    try {
+      const tab = workspaceTabs().find(tab => tab.active && tab.codex);
+      if (!tab || (target && tab.id !== target)) return report('Select an open Codex tab to ask for a morning recap.');
+      const message = 'Give me a short morning handover in the language of this conversation. '
+        + 'Summarize what we did yesterday or in the last work session, list any open blockers, '
+        + 'and suggest the first practical step for today. Base this only on this conversation. '
+        + 'Do not run tools, change files, or include credentials.';
+      if (!sendCodexMessage(tab, message)) return report(`${tab.name} is ${codexActivityLabel[codexState(tab)]}. Try again when its composer is ready.`);
+      report(`Morning recap requested in ${tab.name}. Codex will reply in that tab.`);
+    } catch (error) {
+      report(error.message);
+    }
   }
 
   let unreadCodex = new Set();
   const codexCompletions = new Map();
-  const codexMonitorStarted = Date.now();
 
   function codexPromptScreen(pane) {
-    return tmux(['capture-pane', '-p', '-t', pane, '-S', '-24']);
+    return tmux(['capture-pane', '-p', '-J', '-t', pane, '-S', '-24']);
   }
 
   const voiceCodex = process.env.ECHO_TMUX_SOCKET ? createCodexVoice({
@@ -377,17 +544,11 @@ export async function chat({ welcome = false } = {}) {
       }
     }),
     focus: tab => tmux(['select-window', '-t', tab.id, ';', 'select-pane', '-t', tab.pane]),
-    readPrompt: tab => {
-      const screen = codexPromptScreen(tab.pane);
-      const kind = codexNeedsInput(screen);
-      if (!kind) return;
-      const lines = screen.trimEnd().split('\n');
-      const heading = kind === 'approval' ? lines.findLastIndex(line => /Would you like to/i.test(line)) : -1;
-      return lines.slice(heading >= 0 ? heading : -12).join('\n').trim().slice(0, 1800);
-    },
+    readPrompt: tab => readCodexPrompt(tmux, tab.pane)?.text,
     favorites: favoritePaths,
-    open: directory => tmux(['new-window', '-P', '-F', '#{window_id}', '-t', 'echo:',
+    open: directory => tmux(['new-window', '-a', '-P', '-F', '#{window_id}', '-t', 'echo:{end}',
       ...workspaceTabArgs('codex', directory, cwd)]).trim(),
+    activity: codexState,
     send: sendCodexMessage,
     read: tab => lastCodexReply(tab.rollout),
     summarize: async (reply, line, signal) => {
@@ -399,20 +560,204 @@ export async function chat({ welcome = false } = {}) {
     },
   }) : undefined;
 
+  const spokenActions = createSpokenActions({
+    run: async (name, value) => {
+      const output = [];
+      const line = '/' + name + (value ? ' ' + value : '');
+      await command(line, message => output.push(message));
+      return output.join('\n') || 'Done.';
+    },
+    workspace: async (phrase, key, signal, confirm) => {
+      if (/^(?:end (?:the )?call|stop (?:the )?call|raccroche|termine l.appel)$/.test(key)) {
+        return { reply: 'Call ended.', endCall: true };
+      }
+      if (/^(?:reload echo|recharge echo)$/.test(key)) {
+        return confirm('Reload Echo? Unsaved chat drafts will be lost.', () => ({
+          reply: 'Reloading Echo.',
+          endCall: true,
+          afterCall: () => command('/reload'),
+        }));
+      }
+      if (/^(?:reset conversations|reinitialise les conversations)$/.test(key)) {
+        return confirm(resetWarning, () => {
+          reset(resetPhrase);
+          return 'Echo conversations reset.';
+        });
+      }
+      if (/^(?:retry (?:my |the )?(?:last )?message|reessaie mon message|relance mon message)$/.test(key)) {
+        return submitWithRecovery(undefined, signal, true);
+      }
+      const settings = /^(?:open|read|list|ouvre|lis|liste) (?:the |les )?(?:(voice|audio|display|memory|theme|discord|voix|affichage|memoire) )?(?:settings|reglages)(?: (?:de |du |d.|de la |pour )?(voice|audio|display|memory|theme|discord|voix|affichage|memoire))?$/.exec(key);
+      if (settings) {
+        const section = settings[1] ?? settings[2];
+        const sections = {
+          voice: 'Voice', voix: 'Voice', audio: 'Voice', display: 'Display', affichage: 'Display',
+          memory: 'Memory', memoire: 'Memory', theme: 'Theme', discord: 'Discord activity',
+        };
+        return ui.describeSettings(sections[section] ?? 'Settings');
+      }
+      if (/^(?:what did you use|quel contexte as.tu utilise)$/.test(key)) {
+        const used = lastContext();
+        return [...used.memories.map(item => item.text ?? item.scope),
+          ...used.references.map(item => item.title)].join('\n') || 'No context recorded for the last reply.';
+      }
+      if (/^(?:end.of.day recap|bilan de fin de journee)$/.test(key)) {
+        if (!process.env.ECHO_TMUX_SOCKET) throw Error('Open the Echo workspace first.');
+        return dailyRecap(signal, () => {});
+      }
+      if (/^(?:read (?:your|echo.s) (?:last|latest) reply|relis ta derniere reponse)$/.test(key)) {
+        return lastReply || 'There is no reply to read.';
+      }
+      if (!process.env.ECHO_TMUX_SOCKET) return;
+      const tabs = workspaceTabs().filter(tab => !tab.protected);
+      if (/^(?:where am i|ou suis.je)$/.test(key)) {
+        const active = tabs.find(tab => tab.active);
+        return `Echo chat: ${cwd}.${active ? ` Active work tab: ${active.name} in ${active.directory}.` : ''}`;
+      }
+      if (/^(?:list (?:open )?tabs|what tabs are open|quels onglets sont ouverts|liste les onglets)$/.test(key)) {
+        return ['Echo General', ...chatTabs.filter(tab => tab.name !== 'General').map(tab => tab.name),
+          ...tabs.map(tab => `${tab.index}: ${tab.name} in ${tab.directory}`)].join('. ');
+      }
+      const editTab = /^(?:rename tab|renomme l.onglet)\s+(\d+)\s+(?:to|en)\s+(.+)$/i.exec(phrase);
+      if (editTab) {
+        const tab = tabs.find(item => item.index === editTab[1]);
+        if (!tab) return 'That work tab is unavailable.';
+        tmux(['rename-window', '-t', tab.id, '--', tmuxArgument(editTab[2].replace(controls, ''))]);
+        return `Renamed tab ${tab.index} to ${editTab[2]}.`;
+      }
+      const outline = /^(?:outline tab|contour de l.onglet)\s+(\d+)\s+(secondary|success|accent|alert|warning|clear)$/.exec(key);
+      if (outline) {
+        const tab = tabs.find(item => item.index === outline[1]);
+        if (!tab) return 'That work tab is unavailable.';
+        const colors = { secondary: 'violet', success: 'green', accent: 'blue', alert: 'rose', warning: 'gold' };
+        const color = colors[outline[2]];
+        tmux(['set-option', color ? '-w' : '-wu', '-t', tab.id, '@echo_tab_outline', ...(color ? [color] : [])]);
+        return color ? `Outline set to ${outline[2]} for ${tab.name}.` : `Cleared outline for ${tab.name}.`;
+      }
+      const move = /^(?:move tab|deplace l.onglet)\s+(\d+)\s+(left|right|gauche|droite)$/.exec(key);
+      if (move) {
+        const index = tabs.findIndex(item => item.index === move[1]);
+        const tab = tabs[index];
+        const neighbor = tabs[index + (/^(left|gauche)$/.test(move[2]) ? -1 : 1)];
+        if (!tab || !neighbor) return 'There is no work tab to swap in that direction.';
+        tmux(['swap-window', '-d', '-s', tab.id, '-t', neighbor.id]);
+        return `Moved ${tab.name}.`;
+      }
+      const activeCodex = () => tabs.find(tab => tab.codex && tab.active);
+      if (/^(?:request (?:a )?watch summary|demande un resume watch)$/.test(key)) {
+        const tab = activeCodex();
+        if (!tab) return 'Select a Codex tab first.';
+        const request = prepareWatchSummary();
+        if (!sendCodexMessage(tab, request.prompt)) return `${tab.name} is ${codexActivityLabel[codexState(tab)]}. Try again when ready.`;
+        request.pasted = true;
+        watchSummaries.set(tab.pane, request);
+        return `Watch summary requested in ${tab.name}. Ask to read it when Codex has finished.`;
+      }
+      const watch = /^(read watch summary|attach watch summary|lis le resume watch|joins le resume watch)$/.exec(key);
+      if (watch) {
+        const tab = activeCodex();
+        const request = tab && watchSummaries.get(tab.pane);
+        if (!request) return 'Request a Watch summary in the selected Codex tab first.';
+        const summary = readWatchSummary(tmux(['capture-pane', '-p', '-J', '-t', tab.pane, '-S', '-120']), request);
+        if (!summary) return `No Watch summary is ready. ${tab.name} is ${codexActivityLabel[codexState(tab)]}.`;
+        if (/^(attach|joins)/.test(watch[1])) {
+          capture = { text: summary, watch: true };
+          return 'Watch summary attached to your next message.';
+        }
+        return summary;
+      }
+      const resume = /^(?:resume codex|reprends codex)\s+([a-f0-9-]{36})(?:\s+(?:in|dans)\s+(.+))?$/i.exec(phrase);
+      if (resume) {
+        const directory = workspaceDirectory(resume[2] ?? cwd, cwd);
+        openSessionFavorite({ mode: 'codex', directory, name: 'Codex', id: resume[1] });
+        return `Resuming Codex in ${directory}.`;
+      }
+      const favorite = /^(?:save favorite folder|ajoute le dossier aux favoris)\s+(.+)$/i.exec(phrase);
+      if (favorite) {
+        const directory = workspaceDirectory(favorite[1], cwd);
+        store.transaction(() => {
+          const existing = favoritePaths();
+          if (!existing.includes(directory)) store.set('workspaceFavorites', JSON.stringify([directory, ...existing]));
+        });
+        return `Favorite folder: ${directory}.`;
+      }
+      if (/^(?:list favorite folders|liste les dossiers favoris)$/.test(key)) {
+        return favoritePaths().join('\n') || 'No favorite folders.';
+      }
+      const navigate = /^(switch to|open tab|close tab|va sur|ouvre l.onglet|ferme l.onglet)\s+(.+)$/.exec(key);
+      if (navigate) {
+        const label = navigate[2];
+        const matches = tabs.filter(tab => tab.index === label || tab.name.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '') === label);
+        const chats = chatTabs.filter(tab => tab.name.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '') === label);
+        if (matches.length + chats.length !== 1) return 'Say a unique tab name or work tab number.';
+        const closing = /^(close|ferme)/.test(navigate[1]);
+        if (chats.length) {
+          const tab = chats[0];
+          if (!closing) {
+            dockRun(['select-window', '-t', tab.id]);
+            syncDockSize();
+            return `Selected Echo ${tab.name}.`;
+          }
+          if (!tab.project) return generalCloseMessage;
+          if (tab.active) return 'Switch to another Echo chat before closing this one.';
+          return confirm(`Close Echo chat ${tab.name}?`, () => {
+            dockRun(['kill-window', '-t', tab.id]);
+            syncDockSize();
+            return `Closed Echo ${tab.name}.`;
+          });
+        }
+        const tab = matches[0];
+        if (!closing) {
+          tmux(['select-window', '-t', tab.id, ';', 'select-pane', '-t', tab.pane]);
+          return `Selected ${tab.name} in ${tab.directory}.`;
+        }
+        return confirm(`Close ${tab.name} in ${tab.directory}?`, () => {
+          const current = workspaceTabs().find(item => item.id === tab.id && item.pane === tab.pane && !item.protected);
+          if (!current) return 'That tab has already closed.';
+          if (current.codex && codexState(current) !== 'ready') return `${current.name} is ${codexActivityLabel[codexState(current)]}. It stays open.`;
+          tmux(['kill-window', '-t', tab.id]);
+          return `Closed ${tab.name}.`;
+        });
+      }
+      const open = /^(?:open|ouvre)\s+(?:a |un )?(shell|terminal|echo chat|chat echo)(?:\s+(?:in|dans)\s+(.+))?$/i.exec(phrase);
+      if (open) {
+        const folder = open[2];
+        const favorites = folder ? favoritePaths().filter(item => path.basename(item).toLowerCase() === folder.toLowerCase()) : [];
+        if (favorites.length > 1) return 'Say the full folder path to choose between matching favorites.';
+        const directory = workspaceDirectory(favorites[0] ?? folder ?? cwd, cwd);
+        if (/echo/i.test(open[1]) && inDock) {
+          openDockConversation(dockRun, directory, cwd);
+          syncDockSize();
+        } else {
+          tmux(['new-window', '-a', '-t', 'echo:{end}', ...workspaceTabArgs(/echo/i.test(open[1]) ? 'assistant' : 'shell', directory, cwd)]);
+        }
+        return `Opened ${open[1]} in ${directory}.`;
+      }
+    },
+  });
+
   const voice = interactive ? createWorkspaceVoice({
     audio,
     status: value => ui.voiceStatus(value),
     insert: value => ui.insertTranscript(value),
     submit: async (line, signal) => {
       syncConversations();
-      const spoken = await voiceCodex?.handle(line, signal);
+      let spoken;
+      try {
+        spoken = voiceCodex?.pending ? await voiceCodex.handle(line, signal) : await spokenActions.handle(line, signal);
+        if (spoken === undefined) spoken = await voiceCodex?.handle(line, signal);
+      } catch (error) {
+        signal.throwIfAborted();
+        spoken = error.message;
+      }
       if (spoken === undefined) return submitWithRecovery({ text: line, hasTranscript: true }, signal);
       ui.append(line, 'user');
+      if (typeof spoken !== 'string') return spoken;
       lastReply = spoken;
       ui.append(spoken, 'assistant');
       return spoken;
     },
-    onCancel: () => voiceCodex?.cancel(),
+    onCancel: () => { spokenActions.cancel(); voiceCodex?.cancel(); },
     autoVoice: () => store.get('autoVoice') === 'true',
     report: error => print(error),
   }) : undefined;
@@ -430,33 +775,39 @@ export async function chat({ welcome = false } = {}) {
       try { tmux(tmuxThemeCommands(palette), socket); } catch { /* The workspace may be closing. */ }
     }
   }
-  function syncQuotaDisplay() {
-    if (!interactive || !process.env.ECHO_TMUX_SOCKET) return;
-    try {
-      tmux(['set-option', '-t', 'echo', '@echo_show_quotas', store.get('showUsageQuotas') === 'true' ? '1' : '0']);
-    } catch { /* The workspace may be closing. */ }
+  if (interactive) syncTheme();
+
+  const displayOptions = {
+    'display-system': ['showSystemOverview', 'System summary', false],
+    'display-quotas': ['showUsageQuotas', 'Usage quotas', false],
+    'display-shortcuts': ['showShortcutHints', 'Keyboard shortcuts', true],
+    'display-playback': ['showPlaybackControls', 'Voice playback controls', true],
+    'display-status': ['showIdleStatus', 'Idle status', false],
+  };
+  function displayEnabled([key, , fallback]) {
+    const value = store.get(key);
+    return value === '' ? fallback : value === 'true';
   }
-  if (interactive) {
-    syncTheme();
-    syncQuotaDisplay();
+
+  function visibleQuotas() {
+    if (process.env.ECHO_TMUX_SOCKET) {
+      try {
+        return tmux(['display-message', '-p', '-t', 'echo:',
+          '#{@echo_quota}\n#{@echo_openrouter}\n#{@echo_elevenlabs}']).split('\n').filter(Boolean);
+      } catch { /* The workspace may be closing. */ }
+    }
+    return presence.snapshot();
   }
   function copyText(value) {
     const text = value.replace(controls, '');
-    const candidates = [
-      process.env.WAYLAND_DISPLAY && ['wl-copy', '--type', 'text/plain;charset=utf-8'],
-      process.env.DISPLAY && ['xclip', '-selection', 'clipboard', '-in'],
-      process.env.DISPLAY && ['xsel', '--clipboard', '--input'],
-    ].filter(Boolean);
-    const copied = candidates.some(([command, ...args]) => spawnSync(command, args, {
-      input: text, stdio: ['pipe', 'ignore', 'ignore'], timeout: 1200,
-    }).status === 0);
+    const copied = copyToDesktop(text);
     if (process.env.ECHO_TMUX_SOCKET) tmux(['set-buffer', ...(copied ? [] : ['-w']), '--', tmuxArgument(text)]);
     else if (!copied) throw Error('Echo could not access the desktop clipboard.');
     return copied;
   }
 
   const ui = interactive ? createWorkspaceChatUI({
-    cwd, messages, commands: commands + '\n' + voiceHelp, interrupt, shutdown, voice,
+    cwd, messages, commands: commands + '\n' + voiceHelp, interrupt, shutdown, requestClose, voice,
     copyText,
     playbackState: () => audio.playbackState,
     canPlay: () => Boolean(audio.voiceEnabled && lastReply && !voice?.active && process.env.ELEVENLABS_API_KEY),
@@ -510,23 +861,37 @@ export async function chat({ welcome = false } = {}) {
       return index < 0;
     }),
     workspaceTabs,
-    leaveWorkspace: process.env.ECHO_TMUX_SOCKET
-      ? () => tmux(['detach-client', '-s', 'echo'])
-      : undefined,
     tabAction: (action, id) => {
       if (!/^@\d+$/.test(id)) throw Error('Invalid workspace tab.');
+      if (action !== 'switch' && workspaceTabs().some(tab => tab.id === id && tab.protected)) {
+        throw Error(generalCloseMessage);
+      }
       tmux([action === 'switch' ? 'select-window' : 'kill-window', '-t', id]);
     },
-    launch: (mode, directory) => tmux(['new-window', '-t', 'echo:', ...workspaceTabArgs(mode, directory, cwd)]),
+    launch: (mode, directory) => {
+      if (mode === 'assistant' && inDock) {
+        openDockConversation(dockRun, directory, cwd);
+        syncDockSize();
+      } else tmux(['new-window', '-a', '-t', 'echo:{end}', ...workspaceTabArgs(mode, directory, cwd)]);
+    },
+    chatTabs: () => chatTabs,
+    selectChat: id => {
+      try {
+        dockRun(['select-window', '-t', id]);
+        syncDockSize();
+      } catch (error) {
+        print(error.message);
+      }
+    },
+    morningRecap: inDock ? morningRecap : undefined,
     reset,
     theme: () => palette,
     workspaceBackground: Boolean(process.env.ECHO_TMUX_SOCKET && process.env.TMUX_PANE),
     overview: () => {
       const info = systemInfo(cwd);
-      return { info, profile: store.get('workspacePersonaName') || (store.get('workspacePersona') ? 'Custom' : 'Default'),
-        summary: systemSummary(info), compact: systemSummary(info, true), details: systemDetails(info),
-        quotas: presence.snapshot(), showSystem: store.get('showSystemOverview') === 'true',
-        showQuotas: store.get('showUsageQuotas') === 'true' };
+      return { info, compact: systemSummary(info, true), details: systemDetails(info),
+        quotas: visibleQuotas(), display: Object.fromEntries(
+          Object.entries(displayOptions).map(([action, option]) => [action, displayEnabled(option)])) };
     },
     memories: visibleMemories,
     contextUsed: lastContext,
@@ -550,6 +915,8 @@ export async function chat({ welcome = false } = {}) {
       if (request.pasted) throw Error('This request was already pasted.');
       const window = tmux(['display-message', '-p', '-t', pane, '#{window_id}']).trim();
       if (!/^@\d+$/.test(window)) throw Error('This Codex tab has closed.');
+      const state = codexState({ pane });
+      if (state !== 'ready') throw Error(`Codex is ${codexActivityLabel[state]}. The Watch request is still available.`);
       const buffer = request.start;
       tmux(['set-buffer', '-b', buffer, '--', request.prompt,
         ';', 'paste-buffer', '-p', '-d', '-b', buffer, '-t', pane,
@@ -648,8 +1015,13 @@ export async function chat({ welcome = false } = {}) {
       tmux(['select-window', '-t', existing.id]);
       return;
     }
+    if (favorite.mode === 'assistant' && inDock) {
+      openDockConversation(dockRun, directory, cwd);
+      syncDockSize();
+      return;
+    }
     const args = savedTabArgs({ ...favorite, directory });
-    const opened = tmux(['new-window', '-P', '-F', '#{window_id}', '-t', 'echo:', ...args]).trim();
+    const opened = tmux(['new-window', '-a', '-P', '-F', '#{window_id}', '-t', 'echo:{end}', ...args]).trim();
     if (opened) paired.add(opened);
   }
 
@@ -663,17 +1035,17 @@ export async function chat({ welcome = false } = {}) {
 
   function workspaceTabs() {
     const panes = tmux(['list-panes', '-s', '-t', 'echo:', '-F',
-      '#{window_id}\t#{window_index}\t#{window_active}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_start_command}\t#{window_name}\t#{pane_current_path}']);
+      '#{window_id}\t#{window_index}\t#{window_active}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_start_command}\t#{window_name}\t#{@echo_native_contrast}\t#{pane_current_path}']);
     const tabs = new Map();
     for (const line of panes.trimEnd().split('\n')) {
-      const [id, index, active, pane, pid, command, start, name, ...directory] = line.split('\t');
+      const [id, index, active, pane, pid, command, start, name, nativeContrast, ...directory] = line.split('\t');
       if (!/^@\d+$/.test(id)) continue;
       const mirror = Boolean(process.env.ECHO_DOCK_SOCKET && start.includes(process.env.ECHO_DOCK_SOCKET));
       const native = !mirror && /^\d+$/.test(pid) ? codexProcess(pid) : {};
       const codex = native.detected || command === 'codex' || /^(?:env -u ECHO_CHAT_API_KEY )?(?:[^ ]*\/)?codex(?: |$)/.test(start);
       if (!tabs.has(id) || codex || (tabs.get(id).mirror && !mirror)) {
-        tabs.set(id, { id, index, active: active === '1', pane, name, directory: directory.join('\t'),
-          codex, mirror, echo: start.includes('echo-tui _chat'),
+        tabs.set(id, { id, index, active: active === '1', pane, name, nativeContrast, directory: directory.join('\t'),
+          codex, mirror, protected: mirror && !start.includes('ECHO_DOCK_VIEW=1'), echo: start.includes('echo-tui _chat'),
           rollout: native.rollout, session: native.id || start.match(/\bcodex resume ([a-f0-9-]{36})(?: |$)/i)?.[1] });
       }
     }
@@ -691,50 +1063,74 @@ export async function chat({ welcome = false } = {}) {
     });
   }
 
+  function refreshNativeContrast(tabs) {
+    const alternate = resolveTheme(palette.name, true);
+    const style = `bg=${alternate.canvas},fg=${alternate.text}`;
+    const fingerprint = style + ',' + alternate.accent;
+    for (const { codex, pane, nativeContrast } of tabs) {
+      if ((!codex && !nativeContrast) || (codex && nativeContrast === fingerprint)) continue;
+      try {
+        if (codex && needsNativeContrast(tmux(['capture-pane', '-ep', '-t', pane]), palette.text, alternate.text)) {
+          const overrides = { 'window-style': style, 'window-active-style': style, '@echo_native_contrast': fingerprint };
+          alternate.ansi.forEach((color, index) => { overrides[`pane-colours[${index}]`] = color; });
+          tmux(Object.entries(overrides).flatMap(([option, value]) =>
+            ['set-option', '-p', '-t', pane, option, value, ';']).slice(0, -1));
+        } else if (nativeContrast) {
+          tmux(['window-style', 'window-active-style', 'pane-colours', '@echo_native_contrast']
+            .flatMap(option => ['set-option', '-pqu', '-t', pane, option, ';']).slice(0, -1));
+        }
+      } catch { /* The pane can close while tmux is reading it. */ }
+    }
+  }
+
   function refreshCodexAttention() {
     try {
       const rows = tmux(['list-windows', '-t', 'echo:', '-F',
-        '#{window_id} #{window_active} #{@echo_codex_waiting} #{@echo_codex_unread}']);
-      const tabs = workspaceTabs().filter(tab => tab.codex);
+        '#{window_id} #{window_active} #{@echo_codex_waiting} #{@echo_codex_unread} #{@echo_codex_seen_through}']);
+      const workspace = workspaceTabs();
+      refreshNativeContrast(workspace);
+      const tabs = workspace.filter(tab => tab.codex);
       const unread = new Set();
       const tracked = new Set();
       let chime = false;
       const updates = [];
       for (const row of rows.trimEnd().split('\n')) {
-        const [id, active, marked, unreadMarked] = row.split(' ');
+        const [id, active, marked, unreadMarked, seenThrough] = row.split(' ');
         if (!/^@\d+$/.test(id)) continue;
         const tab = tabs.find(item => item.id === id);
         let kind;
         try {
           if (tab) kind = codexNeedsInput(codexPromptScreen(tab.pane));
         } catch { /* Continue checking other tabs if this pane just closed. */ }
-        let hasUnread = Boolean(tab && active !== '1' && unreadMarked === '1');
+        const seenAt = Number(seenThrough) || 0;
+        // A timestamp records a verified completion independently of rollout discovery.
+        const markedAt = /^\d{13}$/.test(unreadMarked ?? '') ? Number(unreadMarked) : 0;
+        let unreadAt = active !== '1' && markedAt > seenAt ? markedAt : 0;
         if (tab?.rollout) {
           const key = `${tab.id}:${tab.rollout}`;
           tracked.add(key);
           try {
             const { size, mtimeMs } = statSync(tab.rollout);
             const previous = codexCompletions.get(key);
-            if (!previous || previous.size !== size || previous.mtimeMs !== mtimeMs) {
-              const completion = lastCodexCompletion(tab.rollout);
-              codexCompletions.set(key, { size, mtimeMs, completion: completion ?? previous?.completion });
-              const isNew = completion && completion.key !== previous?.completion?.key
-                && (previous || Date.parse(completion.timestamp) >= codexMonitorStarted);
-              if (isNew && active !== '1') {
-                hasUnread = true;
-                chime = true;
-              }
+            const changed = !previous || previous.size !== size || previous.mtimeMs !== mtimeMs;
+            const completion = (changed ? lastCodexCompletion(tab.rollout) : undefined) ?? previous?.completion;
+            const completedAt = Date.parse(completion?.timestamp);
+            const isNew = previous && completion && completion.key !== previous.completion?.key;
+            if (isNew && active !== '1' && completedAt > Math.max(seenAt, unreadAt)) {
+              unreadAt = completedAt;
+              chime = true;
             }
+            codexCompletions.set(key, { size, mtimeMs, completion });
           } catch { /* The rollout can disappear when a tab closes. */ }
         }
-        if (hasUnread) unread.add(id);
+        if (unreadAt) unread.add(id);
         for (const [option, before, after] of [
-          ['@echo_codex_waiting', marked === '1', Boolean(kind)],
-          ['@echo_codex_unread', unreadMarked === '1', hasUnread],
+          ['@echo_codex_waiting', marked, kind ? '1' : ''],
+          ['@echo_codex_unread', unreadMarked, unreadAt ? String(unreadAt) : ''],
         ]) {
-          if (before === after) continue;
+          if ((before ?? '') === after) continue;
           if (updates.length) updates.push(';');
-          updates.push(...(after ? ['set-option', '-w', '-t', id, option, '1']
+          updates.push(...(after ? ['set-option', '-w', '-t', id, option, after]
             : ['set-option', '-wu', '-t', id, option]));
         }
       }
@@ -761,7 +1157,8 @@ export async function chat({ welcome = false } = {}) {
     const date = new Intl.DateTimeFormat('en-CA', { dateStyle: 'long' }).format(new Date());
     const results = await collectDailyRecaps(tabs, {
       signal, onProgress,
-      send: sendCodexMessage,
+      activity: codexState,
+    send: sendCodexMessage,
       read: (tab, request) => readWatchSummary(tmux(['capture-pane', '-p', '-J', '-t', tab.pane, '-S', '-180']), request),
     });
     const collected = results.filter(result => result.summary);
@@ -850,18 +1247,22 @@ export async function chat({ welcome = false } = {}) {
         print(`Echo voice volume: ${audio.playbackVolume()}%.`);
         break;
       case 'display-system':
-      case 'display-quotas': {
-        const system = name === 'display-system';
-        const key = system ? 'showSystemOverview' : 'showUsageQuotas';
-        const enabled = store.get(key) !== 'true';
+      case 'display-quotas':
+      case 'display-shortcuts':
+      case 'display-playback':
+      case 'display-status': {
+        if (value && !['on', 'off'].includes(value)) throw Error('Choose on or off.');
+        const option = displayOptions[name];
+        const [key, label] = option;
+        const enabled = value ? value === 'on' : !displayEnabled(option);
         store.set(key, enabled);
-        if (!system) syncQuotaDisplay();
         ui?.refreshOverview();
-        print(`${system ? 'System summary' : 'Usage quotas'} ${enabled ? 'shown' : 'hidden'}.`);
+        print(`${label} ${enabled ? 'shown' : 'hidden'}.`);
         break;
       }
       case 'codex-chime': {
-        const enabled = store.get('codexChime') === 'false';
+        if (value && !['on', 'off'].includes(value)) throw Error('Choose on or off.');
+        const enabled = value ? value === 'on' : store.get('codexChime') === 'false';
         store.set('codexChime', enabled);
         print(`Codex completion chime ${enabled ? 'on' : 'off'}.`);
         break;
@@ -879,25 +1280,13 @@ export async function chat({ welcome = false } = {}) {
         break;
       }
       case 'welcome-voice': {
-        const enabled = store.get('welcomeVoice') === 'false';
+        if (value && !['on', 'off'].includes(value)) throw Error('Choose on or off.');
+        const enabled = value ? value === 'on' : store.get('welcomeVoice') === 'false';
         store.set('welcomeVoice', enabled);
         print(`Startup greeting ${enabled ? 'on' : 'off'}.`);
         if (enabled) prepareWelcome();
         break;
       }
-      case 'theme-invert': {
-        const inverted = store.get('workspaceThemeInverted') !== 'true';
-        store.set('workspaceThemeInverted', inverted);
-        print(`Theme colors ${inverted ? 'inverted' : 'restored'}.`);
-        break;
-      }
-      case 'theme-accent':
-        if (value) {
-          if (value.toLowerCase() !== 'default' && !isAccent(value)) throw Error('Enter a hex color such as #89c5ee, or default.');
-          store.set('workspaceAccent', value.toLowerCase() === 'default' ? '' : value);
-        }
-        print(`Accent: ${store.get('workspaceAccent') || 'preset'}`);
-        break;
       case 'memory-mode':
         if (value) {
           if (!['auto', 'review'].includes(value)) throw Error('Choose auto or review.');
@@ -954,23 +1343,23 @@ export async function chat({ welcome = false } = {}) {
     print('Type a question to send these excerpts to your chat provider.');
   }
 
-  async function command(line) {
-    const [, name, value = ''] = line.match(/^\/(\S+)(?:\s+(.*))?$/) || [];
-    if (runSettings(name, value, print)) {
+  async function command(line, output = print) {
+    const [, name, value = ''] = line.match(/^\/(\S+)(?:\s+(.*))?$/s) || [];
+    if (runSettings(name, value, output)) {
       if (name === 'identity' || name === 'persona-activate') ui?.refreshOverview();
       return true;
     }
     if (await handoff(name, value)) return true;
     switch (name) {
-      case 'settings': print('Open fullscreen Echo to use the Settings panel.'); break;
-      case 'workspace': print('Open fullscreen Echo to use the workspace menu.'); break;
-      case 'help': if (ui) ui.help(); else print(commands); break;
+      case 'settings': output('Open fullscreen Echo to use the Settings panel.'); break;
+      case 'workspace': output('Open fullscreen Echo to use the workspace menu.'); break;
+      case 'help': if (ui) ui.help(); else output(commands); break;
       case 'welcome-generate':
         await generateWelcome(true);
-        print('ElevenLabs greeting saved for the next launch.');
+        output('ElevenLabs greeting saved for the next launch.');
         break;
-      case 'quota': print(await presence.quota()); break;
-      case 'system': print(systemDetails(systemInfo(cwd))); break;
+      case 'quota': output(await presence.quota()); break;
+      case 'system': output(systemDetails(systemInfo(cwd))); break;
       case 'reload': {
         const pane = process.env.TMUX_PANE;
         const socketPath = process.env.TMUX?.split(',')[0];
@@ -978,7 +1367,11 @@ export async function chat({ welcome = false } = {}) {
         if (voice?.active || audio.controller || welcomeJobs.size) throw Error('Finish or stop the current audio activity before reloading.');
         clearEchoCopyMode(process.env.ECHO_TMUX_SOCKET, process.env.ECHO_DOCK_SOCKET);
         tmux(['source-file', path.join(root, 'workspace.tmux.conf')]);
-        const result = spawnSync('tmux', ['-S', socketPath, 'respawn-pane', '-k', '-t', pane, 'echo-tui', '_chat'],
+        if (inDock) {
+          reloadDockConversations(dockRun, pane);
+          return false;
+        }
+        const result = spawnSync('tmux', ['-S', socketPath, 'respawn-pane', '-k', '-t', pane, 'echo-tui', '_chat', ...(project ? ['--project'] : [])],
           { encoding: 'utf8' });
         if (result.status !== 0) throw Error(result.stderr?.trim() || 'Echo could not reload.');
         return false;
@@ -987,22 +1380,23 @@ export async function chat({ welcome = false } = {}) {
         if (ui) ui.clearDisplay();
         else if (process.stdout.isTTY) process.stdout.write('\x1b[2J\x1b[H');
         break;
+      case 'morning-recap': morningRecap(undefined, output); break;
       case 'last-recap':
-        print(store.get(`lastDailyRecap:${id}`) || 'There is no saved recap for this chat.');
+        output(store.get(`lastDailyRecap:${id}`) || 'There is no saved recap for this chat.');
         break;
       case 'history':
         for (const row of store.getMessages(id).slice(-14)) {
           if (ui) ui.append(row.text, row.role);
-          else print(`${row.role === 'user' ? 'You' : 'Echo'} › ${row.text}`);
+          else output(`${row.role === 'user' ? 'You' : 'Echo'} › ${row.text}`);
         }
         break;
       case 'profile':
         if (value) store.set('workspaceProfile', value.slice(0, 4000));
-        print(store.get('workspaceProfile') || 'No profile set.');
+        output(store.get('workspaceProfile') || 'No profile set.');
         break;
       case 'vision':
         if (value) store.saveCard({ id: `vision-${id}`, title: 'Product vision', cwd, text: value });
-        print(store.card(`vision-${id}`)?.text || 'No product vision set.');
+        output(store.card(`vision-${id}`)?.text || 'No product vision set.');
         break;
       case 'reference': {
         const [title, keywords, ...body] = value.split('|').map(part => part.trim());
@@ -1011,22 +1405,22 @@ export async function chat({ welcome = false } = {}) {
         const prior = store.cards(cwd).find(card => card.cwd === cwd && card.title === title
           && card.id !== `vision-${id}` && !store.isLoreEntry(card.id));
         store.saveCard({ id: prior?.id, title, keywords, text, cwd });
-        print('Reference saved.');
+        output('Reference saved.');
         break;
       }
       case 'references':
         for (const card of store.cards(cwd)) {
-          if (card.id !== `vision-${id}`) print(`${card.title} [${card.keywords || 'always'}] · ${card.text}`);
+          if (card.id !== `vision-${id}`) output(`${card.title} [${card.keywords || 'always'}] · ${card.text}`);
         }
         break;
       case 'summary':
         if (value) store.summary(id, value.slice(0, 3000));
-        print(store.getSession(id).summary || 'No summary yet.');
+        output(store.getSession(id).summary || 'No summary yet.');
         break;
       case 'tabs':
-        print(tmux(['list-windows', '-t', 'echo:', '-F', '#{window_index}  #{window_name}  #{pane_current_path}']).trimEnd());
+        output(tmux(['list-windows', '-t', 'echo:', '-F', '#{window_index}  #{window_name}  #{pane_current_path}']).trimEnd());
         break;
-      case 'watch': print('Open fullscreen Echo to preview a Codex excerpt with Watch.'); break;
+      case 'watch': output('Open fullscreen Echo to preview a Codex excerpt with Watch.'); break;
       case 'attach':
         await attachPDF(value);
         break;
@@ -1038,7 +1432,7 @@ export async function chat({ welcome = false } = {}) {
       }
       case 'documents': {
         const files = store.projectDocuments(cwd);
-        print(files.length ? files.map(file => `${file.id} · ${file.name} (${file.pageCount} total pages)`).join('\n')
+        output(files.length ? files.map(file => `${file.id} · ${file.name} (${file.pageCount} total pages)`).join('\n')
           : 'No PDFs saved for this project.');
         break;
       }
@@ -1054,16 +1448,16 @@ export async function chat({ welcome = false } = {}) {
         const limited = Buffer.from(text).subarray(0, 24000).toString('utf8').replace(/\uFFFD$/, '');
         document = { name: saved.name, firstPage: pages[0].page, lastPage: pages.at(-1).page,
           truncated: limited.length < text.length, text: limited };
-        print(`Queued pages from ${saved.name}. Type a question to send this excerpt.`);
+        output(`Queued pages from ${saved.name}. Type a question to send this excerpt.`);
         break;
       }
       case 'forget-document':
-        print(store.forgetProjectDocument(cwd, value) ? 'Saved PDF excerpt removed.' : 'No saved PDF matches that ID in this project.');
+        output(store.forgetProjectDocument(cwd, value) ? 'Saved PDF excerpt removed.' : 'No saved PDF matches that ID in this project.');
         break;
       case 'detach-file':
         document = undefined;
         if (failedTurn) failedTurn.file = undefined;
-        print('PDF attachment removed.');
+        output('PDF attachment removed.');
         break;
       case 'capture':
         if (!/^\d+$/.test(value)) throw Error('Use /tabs to find a tab index.');
@@ -1076,11 +1470,11 @@ export async function chat({ welcome = false } = {}) {
           [target] = native.split(' ', 1);
         }
         capture = { text: tmux(['capture-pane', '-p', '-t', target, '-S', '-80']).trim().slice(-6000) };
-        print('Terminal output attached to the next message.');
+        output('Terminal output attached to the next message.');
         break;
       case 'copy':
         if (!lastReply) throw Error('There is no reply to copy.');
-        print(copyText(lastReply) ? 'Reply copied to the desktop clipboard.' : 'Reply copied to the tmux buffer.');
+        output(copyText(lastReply) ? 'Reply copied to the desktop clipboard.' : 'Reply copied to the tmux buffer.');
         break;
       case 'speak':
         if (!audio.voiceEnabled) throw Error('Enable voice playback in Settings → Voice to play replies.');
@@ -1090,11 +1484,14 @@ export async function chat({ welcome = false } = {}) {
       case 'voice': {
         const enabled = store.get('autoVoice') !== 'true';
         store.set('autoVoice', enabled);
-        print(`Automatic voice ${enabled ? 'on' : 'off'}.`);
+        output(`Automatic voice ${enabled ? 'on' : 'off'}.`);
         break;
       }
-      case 'quit': return false;
-      default: print('Unknown command. Try /help.');
+      case 'quit':
+        if (!protectedGeneral) return false;
+        output(generalCloseMessage);
+        break;
+      default: output('Unknown command. Try /help.');
     }
     return true;
   }
@@ -1117,45 +1514,8 @@ export async function chat({ welcome = false } = {}) {
     signal.throwIfAborted();
     if (capture === attached) capture = undefined;
     if (document === file) document = undefined;
-    let savedCount = 0;
-    let updatedCount = 0;
-    let state;
-    store.transaction(() => {
-      if (store.conversationGeneration() !== started) throw Error('Echo conversations were reset.');
-      const summaryUnchanged = store.getSession(id).summary === session.summary;
-      store.message(id, 'user', line);
-      const source = store.message(id, 'assistant', response.reply);
-      for (const document of file ? (Array.isArray(file) ? file : [file]) : []) {
-        if (!document.pages) continue;
-        const documentId = createHash('sha256').update(JSON.stringify([cwd, document.name, document.pages])).digest('hex').slice(0, 12);
-        store.saveProjectDocument(cwd, documentId, document, source);
-      }
-
-      if (summaryUnchanged && typeof response.summary === 'string') {
-        store.summary(id, response.summary.slice(0, 3000));
-      }
-      state = store.memoryMode() === 'auto' ? 'active' : 'pending';
-      for (const proposal of Array.isArray(response.memories) ? response.memories.slice(0, 3) : []) {
-        if (!['personal', 'project'].includes(proposal?.scope) || typeof proposal.text !== 'string'
-          || !proposal.text.trim() || proposal.text.length > 3000) continue;
-        if (proposal.replaces) {
-          const target = context.memories.find(memory => memory.id === proposal.replaces && memory.scope === 'project');
-          const current = target && store.memory(target.id);
-          if (state === 'active' && proposal.scope === 'project' && current?.cwd === cwd
-              && current.state === 'active' && current.text === target.text && current.text !== proposal.text.trim()) {
-            try {
-              store.editMemory(current.id, proposal.text);
-              updatedCount++;
-            } catch { /* A duplicate or concurrent edit leaves the original memory intact. */ }
-          }
-          continue;
-        }
-        const saved = store.saveMemory(proposal.text, { scope: proposal.scope, cwd, state, source });
-        if (saved.changed) savedCount++;
-      }
-      const sent = JSON.parse(request);
-      store.set(`lastReferences:${id}`, JSON.stringify(sent.references));
-      store.set(`lastMemories:${id}`, JSON.stringify(sent.memories.map(({ id, scope }) => ({ id, scope }))));
+    const { savedCount, updatedCount, state } = saveConversationTurn({
+      store, cwd, id, generation: started, line, file, session, context, request, response,
     });
     lastReply = response.reply;
     if (syncConversations()) throw Error('Echo conversations were reset.');
@@ -1202,8 +1562,28 @@ export async function chat({ welcome = false } = {}) {
       if (audio.controller) audio.stopPlayback();
     }
   }, 250);
-  const dockSocket = process.env.ECHO_DOCK_SOCKET;
-  const sharedDock = ui && dockSocket && path.basename(process.env.TMUX?.split(',')[0] || '') === dockSocket;
+  const sharedDock = ui && inDock && !project;
+  let publishedChatTabs;
+  function refreshChatTabs() {
+    try {
+      const next = dockConversations(dockRun);
+      const active = next.find(tab => tab.active);
+      if (sharedDock) {
+        const signature = JSON.stringify([next, palette]);
+        if (signature !== publishedChatTabs) {
+          tmux(chatTabStatusCommands(next, palette));
+          publishedChatTabs = signature;
+        }
+      }
+      if (active?.pane !== process.env.TMUX_PANE) return;
+      if (JSON.stringify(next) !== JSON.stringify(chatTabs)) {
+        chatTabs = next;
+        ui.refreshPlaybackControls();
+      }
+    } catch { /* The workspace may be closing. */ }
+  }
+  if (ui && inDock) refreshChatTabs();
+  const chatTabsPoll = ui && inDock && setInterval(refreshChatTabs, 750).unref();
   const discord = sharedDock ? createDiscordActivity({
     applicationId: process.env.ECHO_DISCORD_APPLICATION_ID,
     mode: () => store.get('discordActivity'),
@@ -1212,25 +1592,40 @@ export async function chat({ welcome = false } = {}) {
       catch { return false; }
     },
   }) : undefined;
-  const favoritePoll = sharedDock &&
+  const workspaceRequestPoll = ui && inDock &&
     setInterval(() => {
       if (ui.suspended) return;
       try {
-        const request = tmux(['show-options', '-qv', '-t', 'echo', '@echo_favorite_request']).trim();
-        const match = /^(folder|session):(@\d+)$/.exec(request);
+        if (dockRun(['display-message', '-p', '-t', process.env.TMUX_PANE, '#{window_active}']).trim() !== '1') return;
+        const requests = tmux(['display-message', '-p', '-t', 'echo:',
+          '#{@echo_tools_request}\n#{@echo_favorite_request}']).split('\n');
+        const tool = /^(watch|recap):(@\d+)$/.exec(requests[0]);
+        const favorite = /^(folder|session):(@\d+)$/.exec(requests[1]);
+        const match = tool ?? favorite;
         if (!match) return;
-        tmux(['set-option', '-u', '-t', 'echo', '@echo_favorite_request']);
-        const tab = workspaceTabs().find(item => item.id === match[2]);
-        if (!tab) return;
+        const option = tool ? '@echo_tools_request' : '@echo_favorite_request';
+        tmux(['set-option', '-u', '-t', 'echo', option]);
         const views = tmux(['list-panes', '-s', '-t', 'echo:', '-F', '#{window_id} #{pane_id} #{pane_start_command}'])
           .split('\n').filter(line => line.includes(dockSocket) && line.includes('attach-session'));
-        const view = views.find(line => line.startsWith(tab.id + ' ')) ?? views[0];
+        const view = views.find(line => line.startsWith(match[2] + ' ')) ?? (favorite ? views[0] : undefined);
         if (!view) return;
         const [window, pane] = view.split(' ', 2);
         tmux(['select-window', '-t', window, ';', 'select-pane', '-t', pane]);
-        ui.showFavoriteDialog(tab, match[1]);
+        if (tool) ui.openWorkspaceTool(tool[1]);
+        else {
+          const tab = workspaceTabs().find(item => item.id === favorite[2]);
+          if (tab) ui.showFavoriteDialog(tab, favorite[1]);
+        }
       } catch { /* The tab or workspace may have closed. */ }
     }, 750).unref();
+  const morningPoll = sharedDock && setInterval(() => {
+    try {
+      const request = tmux(['show-options', '-qv', '-t', 'echo', '@echo_morning_request']).trim();
+      if (!/^@\d+$/.test(request)) return;
+      tmux(['set-option', '-u', '-t', 'echo', '@echo_morning_request']);
+      morningRecap(request);
+    } catch { /* The workspace may be closing. */ }
+  }, 400).unref();
   if (sharedDock) refreshCodexAttention();
   const attentionPoll = sharedDock && setInterval(refreshCodexAttention, 1500).unref();
   const overviewPoll = ui && setInterval(() => {
@@ -1245,7 +1640,9 @@ export async function chat({ welcome = false } = {}) {
     ui.refreshOverview();
   }, 15000);
   prompt();
-  if (ui && welcome && audio.voiceEnabled && store.get('welcomeVoice') !== 'false') {
+  if (ui && welcome && audio.voiceEnabled && process.env.ECHO_VOICE_AUTOSTART === '1') {
+    voice.call(false);
+  } else if (ui && welcome && audio.voiceEnabled && store.get('welcomeVoice') !== 'false') {
     const playbackGeneration = audio.generation;
     const playGreeting = async () => {
       if (!customVoiceConfigured()) return audio.welcome(path.join(root, 'assets', 'welcome.mp3'));
@@ -1300,9 +1697,11 @@ export async function chat({ welcome = false } = {}) {
     }
   } finally {
     clearInterval(resetPoll);
-    clearInterval(favoritePoll);
+    clearInterval(workspaceRequestPoll);
+    clearInterval(chatTabsPoll);
     clearInterval(overviewPoll);
     clearInterval(attentionPoll);
+    clearInterval(morningPoll);
     discord?.close();
     if (!ui) input.off('close', shutdown);
     input.close();

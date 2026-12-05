@@ -141,12 +141,16 @@ export class Audio {
     const bytes = await readFile(r.file, { signal: r.controller.signal });
     if (bytes.length < 3300) throw Error(this.message('Recording is too short.', 'Message vocal trop court.'));
     r.controller.signal.throwIfAborted();
+    return this.transcribeFile(new File([bytes], 'message.wav', { type: 'audio/wav' }), languageCode, r.controller.signal);
+  }
+
+  async transcribeFile(file, languageCode, signal) {
     const data = await this.client().speechToText.convert({
-      file: new File([bytes], 'message.wav', { type: 'audio/wav' }),
+      file,
       modelId: this.store.get('transcriptionModel'),
       ...(languageCode == null ? {} : { languageCode }),
       tagAudioEvents: false,
-    }, { abortSignal: r.controller.signal, timeoutInSeconds: 90, maxRetries: 0 });
+    }, { abortSignal: signal, timeoutInSeconds: 90, maxRetries: 0 });
     if (!data.text?.trim()) throw Error(this.message('No speech was recognized.', 'Aucune parole reconnue.'));
     return data.text.trim();
   }

@@ -39,7 +39,7 @@ function fixture(t) {
       child.stdin.end(input);
     });
   }
-  return { cwd, data, id, run, fake };
+  return { cwd, data, id, run, fake, env };
 }
 
 test('compatible settings apply only to ordinary chat and reject unsafe configurations before AWF', async t => {
@@ -172,3 +172,97 @@ test('installed AWF uses the child-only key, shared context and persistence with
     assert.throws(() => readFileSync(path.join(f.cwd, 'unexpected-storage')), { code: 'ENOENT' });
     assert.throws(() => readFileSync(path.join(f.cwd, 'unexpected-codex')), { code: 'ENOENT' });
   });
+
+test('remote voice notes use General context and persist both recordings and transcripts', t => {
+  const f = fixture(t);
+  const store = new Store(f.data);
+  t.after(() => store.close());
+  store.session(f.id, 'Echo', f.cwd);
+  store.message(f.id, 'user', 'We were discussing a short story.');
+  store.set('workspacePersona', 'Speak plainly.');
+  store.set('voiceId', 'test-voice');
+  f.fake('codex', 'process.exit(1)');
+  f.fake('awf', `
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const args = process.argv;
+    const context = JSON.parse(args[args.indexOf('--input') + 1].slice('context='.length));
+    assert.equal(context.workspaceAccess, false);
+    assert.ok(JSON.stringify(context).includes('Speak plainly.'));
+    assert.ok(JSON.stringify(context).includes('We were discussing a short story.'));
+    const storage = args[args.indexOf('--storage') + 1];
+    fs.mkdirSync(storage + '/states');
+    fs.writeFileSync(storage + '/states/a.json', JSON.stringify({
+      Status: 'completed', States: { reply: { JSON: {
+        reply: 'Let’s keep going.', memories: [{ scope: 'personal', text: 'Enjoys short stories' }],
+      } } }
+    }));
+    console.log('Workflow ID: a');
+  `);
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { Audio } from ${JSON.stringify(new URL('../src/audio.mjs', import.meta.url).href)};
+    import { remoteConversation } from ${JSON.stringify(new URL('../src/assistant.mjs', import.meta.url).href)};
+    Audio.prototype.transcribeFile = async function (file) {
+      assert.equal(file.type, 'audio/webm');
+      assert.equal(await file.text(), 'mock-note');
+      return 'Continue the story.';
+    };
+    Audio.prototype.synthesize = async function (text) {
+      assert.equal(this.voice().id, 'test-voice');
+      assert.equal(text, 'Let’s keep going.');
+      return Buffer.from('mock-audio');
+    };
+    console.log(JSON.stringify(await remoteConversation(process.cwd(), undefined, AbortSignal.timeout(8000), true, { type: 'audio/webm', bytes: Buffer.from('mock-note') })));
+  `], { encoding: 'utf8', cwd: f.cwd, timeout: 10000, env: {
+    ...f.env, ECHO_CHAT_PROVIDER: 'codex', ELEVENLABS_API_KEY: 'offline-voice-test', ELEVENLABS_VOICE_ID: '',
+  } });
+  assert.equal(result.status, 0, result.stderr);
+  const { audioId, userAudioId, ...answer } = JSON.parse(result.stdout);
+  assert.deepEqual(answer, {
+    reply: 'Let’s keep going.', transcript: 'Continue the story.', playback: true, audio: Buffer.from('mock-audio').toString('base64'),
+  });
+  assert.equal(Buffer.from(store.messageAudio(f.id, userAudioId).bytes).toString(), 'mock-note');
+  assert.equal(Buffer.from(store.messageAudio(f.id, audioId).bytes).toString(), 'mock-audio');
+  assert.deepEqual(store.recentMessages(f.id, 2).map(row => row.audioId), [userAudioId, audioId]);
+  assert.deepEqual(store.getMessages(f.id).map(message => message.text),
+    ['We were discussing a short story.', 'Continue the story.', 'Let’s keep going.']);
+  assert.ok(store.memories(f.cwd).some(memory => memory.text === 'Enjoys short stories'));
+  store.resetConversations();
+  assert.equal(store.messageAudio(f.id, userAudioId), undefined);
+});
+
+test('remote natural language uses the displayed folder without adding an action to chat history', t => {
+  const f = fixture(t);
+  f.fake('codex', 'process.exit(1)');
+  f.fake('awf', `
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const args = process.argv;
+    const context = JSON.parse(args[args.indexOf('--input') + 1].slice('context='.length));
+    assert.equal(context.message, 'On pourrait avoir un terminal ici ?');
+    assert.equal(context.remoteWorkspace.directory, '/work/Atlas');
+    assert.equal(context.remoteWorkspace.selected, 'Atlas');
+    const storage = args[args.indexOf('--storage') + 1];
+    fs.mkdirSync(storage + '/states');
+    fs.writeFileSync(storage + '/states/a.json', JSON.stringify({
+      Status: 'completed', States: { reply: { JSON: {
+        reply: 'Je peux ouvrir un Shell ici.', remoteAction: { kind: 'open_shell', arbitrary: 'ignored' },
+      } } }
+    }));
+    console.log('Workflow ID: a');
+  `);
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { remoteConversation } from ${JSON.stringify(new URL('../src/assistant.mjs', import.meta.url).href)};
+    console.log(JSON.stringify(await remoteConversation(process.cwd(), 'On pourrait avoir un terminal ici ?',
+      AbortSignal.timeout(8000), false, undefined,
+      { directory: '/work/Atlas', selectedPane: '%8', tabs: [{ pane: '%8', name: 'Atlas', kind: 'codex' }] })));
+  `], { encoding: 'utf8', cwd: f.cwd, timeout: 10000, env: { ...f.env, ECHO_CHAT_PROVIDER: 'codex' } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    reply: 'Je peux ouvrir un Shell ici.', remoteAction: { kind: 'open_shell' },
+  });
+  const store = new Store(f.data);
+  t.after(() => store.close());
+  assert.deepEqual(store.getMessages(f.id), []);
+});

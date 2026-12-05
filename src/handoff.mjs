@@ -106,7 +106,7 @@ export function handoffCommands({ cwd, draft, print, previewText, input, tmux, f
         const target = directory(cwd, pending.target);
         if (target !== pending.target) throw Error('The target moved. Choose it again with /handoff-target.');
         const executable = findCodex();
-        tmux(['new-window', '-t', 'echo:', '-c', tmuxDirectory(target),
+        tmux(['new-window', '-a', '-t', 'echo:{end}', '-c', tmuxDirectory(target),
           '-n', 'Codex', 'env', '-u', 'ECHO_CHAT_API_KEY', tmuxArgument(executable), '--', tmuxArgument(pending.text)]);
         pending = undefined;
         print('Brief sent to Codex.');

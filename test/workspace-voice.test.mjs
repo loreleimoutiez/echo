@@ -149,6 +149,8 @@ def quit():
 
 try:
     expect(b'F2 Mic')
+    key(b'/display-status\r')
+    expect(b'Idle status shown.')
     expect(b'F3 Call')
     assert events() == []
     exec(sys.argv[3])
@@ -351,4 +353,32 @@ except ProcessLookupError:
 else:
     raise AssertionError('ffmpeg survived Echo shutdown')
 `);
+});
+
+test('spoken volume changes the stored setting and an utterance ends the call', t => {
+  const cwd = run(t, String.raw`
+mark('transcript', 'Mets le volume à 150 pour cent')
+key(b'/call\r')
+expect(b'ends turn)')
+mark('silence')
+count('synthesizing', 1)
+expect(b'Echo voice volume: 150%.')
+mark('complete-synthesis')
+count('playback', 1)
+mark('complete-playback')
+count('capture', 2)
+mark('transcript', 'Raccroche')
+key(f2)
+count('synthesizing', 2)
+mark('complete-synthesis')
+count('playback', 2)
+mark('complete-playback')
+expect(b'Ready')
+assert events().count('capture') == 2
+assert not any(event.startswith('AWF ') for event in events())
+quit()
+`);
+  const store = new Store(path.join(cwd, 'data'));
+  t.after(() => store.close());
+  assert.equal(store.get('voiceVolume'), '150');
 });

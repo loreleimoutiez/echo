@@ -1,4 +1,4 @@
-import { activeCards, relevantMemories } from './context.mjs';
+import { activeCards, normalize, relevantMemories } from './context.mjs';
 import { systemInfo } from './system-info.mjs';
 
 export const defaultPersona = 'Be a warm, candid, curious companion and a pragmatic work partner. Follow my topic and tone, whether we are chatting about everyday life, hobbies, ideas, feelings, humor, or work. Let casual conversation unfold naturally. When we work together, help me think through tradeoffs and challenge assumptions when it helps.';
@@ -44,6 +44,22 @@ function memoryQuestion(message) {
   if (/\b(?:ce projet|du projet|mon projet|this project|the project)\b/.test(text)) return 'project';
 }
 
+const generalWords = new Set((
+  'avec avez cette dans donc elle elles encore est etre faire fait leur lui mais mes moi mon notre nous par pas peux ' +
+  'plus pour quand quel quelle qui sait sans ses sont sur tes toi ton tout une vous que des les aux ces son dis ' +
+  'your about can does for from have how know my our please tell that the this was what when where which who with ' +
+  'would remember souviens sais projet project'
+).split(' '));
+
+function knowledgeWords(value) {
+  return new Set(normalize(value).match(/[\p{L}\p{N}]{3,}/gu) ?? []);
+}
+
+function mentionsOtherKnowledge(words, text) {
+  const known = knowledgeWords(text);
+  return words.some(word => known.has(word));
+}
+
 export function contextFor(store, session, message, capture, { handoff = false } = {}) {
   const history = store.getMessages(session.id).filter(row => row.status === 'completed').slice(-14);
   const query = handoff ? [message, ...history.filter(row => row.role === 'user').map(row => row.text)].join('\n') : message;
@@ -58,12 +74,20 @@ export function contextFor(store, session, message, capture, { handoff = false }
   const cards = store.cards(session.cwd).filter(card => card.id !== `vision-${session.id}`);
   const previousMemories = memoryScope === 'previous' ? JSON.parse(store.get(`lastMemories:${session.id}`) || '[]') : [];
   const previousReferences = memoryScope === 'previous' ? JSON.parse(store.get(`lastReferences:${session.id}`) || '[]') : [];
-  const matchingMemories = memoryScope === 'previous' ? memories.filter(row => previousMemories.some(item => item.id === row.id))
+  const lookup = !handoff && !memoryScope ? [...knowledgeWords(query)].filter(word => !generalWords.has(word)) : [];
+  const otherMemories = lookup.length
+    ? (store.otherProjectMemories?.(session.cwd) ?? []).filter(row => mentionsOtherKnowledge(lookup, row.text)) : [];
+  const otherReferences = lookup.length
+    ? (store.otherProjectReferences?.(session.cwd) ?? []).filter(row =>
+      row.keywords.trim() ? activeCards([row], query).length > 0 : mentionsOtherKnowledge(lookup, row.title)) : [];
+  const matchingMemories = memoryScope === 'previous' ? previousMemories.map(({ id }) =>
+    memories.find(memory => memory.id === id) ?? store.memory?.(id)).filter(row => row?.state !== 'pending' && row)
     : memoryScope ? memories.filter(row => row.scope === memoryScope).slice(0, 16)
-    : relevantMemories(memories, query, 16);
-  const matchingReferences = memoryScope === 'previous' ? cards.filter(row => previousReferences.some(item => item.id === row.id))
+    : relevantMemories([...memories, ...otherMemories], query, 16);
+  const matchingReferences = memoryScope === 'previous' ? previousReferences.map(({ id }) =>
+    cards.find(card => card.id === id) ?? store.card?.(id)).filter(row => row?.enabled)
     : memoryScope === 'project' ? cards.filter(row => row.enabled && row.cwd === session.cwd)
-    : activeCards(cards, query);
+    : activeCards([...cards.filter(row => row.keywords.trim()), ...otherReferences, ...cards.filter(row => !row.keywords.trim())], query);
   return {
     ...(handoff ? { mode: 'handoff' } : { clock: localClock() }),
     ...(system ? { system } : {}),

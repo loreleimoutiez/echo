@@ -1,5 +1,7 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { tmuxArgument } from './workspace-controls.mjs';
 
 const normalize = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
 
@@ -22,6 +24,75 @@ export function codexComposerReady(screen, cursorRow) {
   return dim;
 }
 
+export function codexActivity(screen, cursorRow, inMode = false) {
+  const attention = codexNeedsInput(screen);
+  if (attention) return attention;
+  if (inMode) return 'unavailable';
+  const lines = screen.replace(/\x1b\[[\d;]*m/g, '').trimEnd().split('\n');
+  // Codex can append background-terminal hints or wrap the working line in a narrow pane.
+  const footer = lines.slice(-12);
+  const working = /^\s*(?:[•◦·⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s*)?.*\(\s*(?:\d+[hms]\s*)+[•·]\s*esc(?:ape)?\s+to\s+interrupt\s*\)?(?:\s*[·•]|\s*$)/i;
+  if (footer.some((line, index) => working.test(line)
+    || (!line.trimEnd().endsWith(')') && working.test(line + ' ' + (footer[index + 1] ?? '').trim())))) return 'working';
+  if (!Number.isInteger(cursorRow)) return 'unavailable';
+  if (codexComposerReady(screen, cursorRow)) return 'ready';
+  return /^\s*›/.test(lines[cursorRow] ?? '') ? 'draft' : 'unavailable';
+}
+
+export function readCodexActivity(tmux, pane) {
+  try {
+    const screen = tmux(['capture-pane', '-p', '-e', '-t', pane]);
+    const cursor = tmux(['display-message', '-p', '-t', pane, '#{pane_in_mode} #{cursor_y}']).trim();
+    const row = /^0 (\d+)$/.exec(cursor)?.[1];
+    return codexActivity(screen, row === undefined ? undefined : Number(row), row === undefined);
+  } catch {
+    return 'unavailable';
+  }
+}
+
+export function sendToCodex(tmux, pane, message) {
+  if (!/^%\d+$/.test(pane) || readCodexActivity(tmux, pane) !== 'ready') return false;
+  const buffer = 'echo-msg-' + randomBytes(8).toString('hex');
+  tmux(['set-buffer', '-b', buffer, '--', tmuxArgument(message.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '')),
+    ';', 'paste-buffer', '-p', '-d', '-b', buffer, '-t', pane, ';', 'send-keys', '-t', pane, 'Enter']);
+  return true;
+}
+
+export function readCodexApproval(tmux, pane) {
+  const screen = tmux(['capture-pane', '-p', '-t', pane]).trimEnd();
+  const lines = screen.split('\n');
+  const heading = lines.findLastIndex(line => /Would you like to(?: run the following command| make the following edits)/i.test(line));
+  // Only expose the one-time menu when both explicit shortcut labels are visible.
+  if (heading < 0 || codexNeedsInput(screen) !== 'approval') return;
+  const text = lines.slice(heading).map(line => line.trimEnd()).join('\n').trim();
+  if (text.length > 1800 || !/^\s*(?:[›❯]\s*)?1[.)]\s+yes, proceed\s*\(y\)\s*$/im.test(text)
+    || !/^\s*(?:[›❯]\s*)?\d+[.)]\s+no, and tell codex what to do differently\s*\(esc\)\s*$/im.test(text)
+    || !/press enter to confirm or esc to cancel/i.test(lines.slice(-6).join(' '))) return;
+  const mode = tmux(['display-message', '-p', '-t', pane, '#{pane_in_mode}']).trim();
+  if (mode !== '0') return;
+  return text;
+}
+
+const approvalHeading = /(?:Would you like to (?:run the following command|make the following edits|grant these permissions|send input to (?:(?:the existing )?terminal))|Do you want to approve network access to|Codex cannot display this form from)/i;
+const planHeading = /\bImplement this plan\?/i;
+const numberedQuestion = /(?:^|\s)Question\s+\d+\s*\/\s*\d+\b/i;
+
+export function readCodexPrompt(tmux, pane) {
+  const screen = tmux(['capture-pane', '-p', '-J', '-t', pane, '-S', '-24']);
+  const kind = codexNeedsInput(screen);
+  if (!kind) return;
+  const lines = screen.trimEnd().split('\n');
+  const heading = lines.findLastIndex(line =>
+    kind === 'approval' ? approvalHeading.test(line) : numberedQuestion.test(line) || planHeading.test(line));
+  return { kind, text: lines.slice(heading >= 0 ? heading : -12).join('\n').trim().slice(0, 1800).toWellFormed() };
+}
+
+export const codexActivityLabel = {
+  ready: 'ready', working: 'still working', approval: 'waiting for approval',
+  question: 'waiting for an answer', draft: 'holding a draft',
+  unavailable: 'not ready or unavailable',
+};
+
 // Match Codex's interactive controls, not questions written in an ordinary reply.
 export function codexNeedsInput(screen) {
   const lines = screen.trimEnd().split('\n').map(line => line.trim());
@@ -30,12 +101,13 @@ export function codexNeedsInput(screen) {
       && /(?:context left|for shortcuts)/i.test(footer)) return;
 
   const screenText = lines.join(' ');
-  const approval = /Would you like to (?:run the following command|make the following edits|grant these permissions|send input to (?:the existing )?terminal)\b/i.test(screenText);
-  const options = lines.some(line => /^(?:[›❯]\s*)?\d+[.)]\s+(?:Yes|Allow|Approve|No|Deny|Reject)\b/i.test(line));
-  const confirm = /(?:enter|return|↵)\s+to\s+(?:confirm|submit|select)|(?:esc|escape)\s+to\s+(?:cancel|deny)/i.test(footer);
+  const approval = approvalHeading.test(screenText);
+  const options = lines.some(line => /^(?:[›❯]\s*)?\d+[.)]\s+(?:Yes|Allow|Approve|No|Deny|Reject|Accept|Decline)\b/i.test(line));
+  const confirm = /(?:enter|return|↵)(?:\s*\([^)]*\))?\s+to\s+(?:confirm|submit|select)|(?:esc|escape)\s+to\s+(?:cancel|deny)/i.test(footer);
   const approvalChoice = /yes, (?:just this once|grant these permissions|and (?:allow|don.t ask again))/i.test(screenText);
-  const questionnaire = /\bto (?:submit(?: all| answer)?|navigate fields)\b/i.test(footer)
-    && /\b(?:to navigate fields|change field|add details in notes|none of the above|answer required fields)\b/i.test(screenText);
+  const questionnaire = /\bto (?:submit(?: all| answer)?|navigate (?:fields|questions)|choose an answer)\b/i.test(footer)
+    && (numberedQuestion.test(screenText)
+      || /\b(?:to navigate fields|change field|add details in notes|none of the above|answer required fields)\b/i.test(screenText));
   // The approval title can disappear above the captured screen for long requests.
   // Codex's paired choices and confirmation footer still identify the prompt.
   const menu = lines.slice(-10);
@@ -45,7 +117,7 @@ export function codexNeedsInput(screen) {
   if ((pairedChoices && approvalFooter) || (confirm && (options || approvalChoice) && (approval || approvalChoice))) {
     return 'approval';
   }
-  if (questionnaire) return 'question';
+  if (questionnaire || (planHeading.test(screenText) && options && confirm)) return 'question';
 }
 
 function readCodexReply(file, completedOnly) {
@@ -89,7 +161,7 @@ export function lastCodexCompletion(file) {
   return readCodexReply(file, true);
 }
 
-export function createCodexVoice({ cwd, tabs, favorites, open, send, read, summarize, attention, focus, readPrompt }) {
+export function createCodexVoice({ cwd, tabs, favorites, open, send, read, summarize, attention, focus, readPrompt, activity }) {
   let preferred;
   let pending;
 
@@ -113,12 +185,22 @@ export function createCodexVoice({ cwd, tabs, favorites, open, send, read, summa
   async function handle(voiceText, signal) {
     const text = voiceText.trim();
     const key = normalize(text).replace(/^echo[, :]+/, '').replace(/[.!?]+$/g, '').trim();
-    const french = /\b(?:ouvre|lance|demande|dicte|envoie|lis|resume.moi|fais.moi|annule|confirme|oui|non|corrige|qui|quel|quelle|quelles|quels|attend|attendent|besoin|est-ce|donne|dis)\b/.test(key);
+    const french = /\b(?:ouvre|lance|demande|dicte|envoie|lis|resume.moi|fais.moi|annule|confirme|oui|non|corrige|qui|quel|quelle|quelles|quels|attend|attendent|besoin|est-ce|donne|dis|etat|travaille|travaillent)\b/.test(key);
     const local = (fr, en) => french ? fr : en;
     const noTarget = () => local(
       'Il me faut un onglet Codex précis. Sélectionne-le, ou ouvre Codex dans un dossier favori.',
       'Choose a Codex tab first, or open Codex in a favorite folder.',
     );
+    if (/^(?:codex status|status of codex|which .*working|etat (?:de |des sessions )?codex|quelles? .*travaille(?:nt)?|qui travaille)\b/.test(key)) {
+      const sessions = tabs();
+      if (!sessions.length) return local('Aucune session Codex ouverte.', 'No Codex sessions are open.');
+      return sessions.map(tab => {
+        const state = activity?.(tab) ?? 'unavailable';
+        const labels = { ready: 'disponible', working: 'en cours', approval: 'en attente d’une autorisation',
+          question: 'en attente d’une réponse', draft: 'avec un brouillon', unavailable: 'indisponible' };
+        return `${tab.name} : ${local(labels[state], codexActivityLabel[state])}.`;
+      }).join(' ');
+    }
     if (pending) {
       const fr = pending.french;
       const response = (a, b) => fr ? a : b;
@@ -128,7 +210,14 @@ export function createCodexVoice({ cwd, tabs, favorites, open, send, read, summa
         const current = tabs().find(item => item.id === tab.id && item.pane === tab.pane);
         if (!current) return response('Cet onglet Codex est fermé.', 'That Codex tab has closed.');
         signal.throwIfAborted();
+        const state = activity?.(current);
+        if (state && state !== 'ready') {
+          pending = { tab: current, message, french: fr };
+          return response(`Je garde ton message pour ${current.name}. ${state === 'working' ? 'Codex travaille encore.' : 'Son champ de saisie est indisponible.'} Tu pourras confirmer à nouveau ou annuler.`,
+            `I kept your message for ${current.name}. Codex is ${codexActivityLabel[state]}. Confirm again when ready, or cancel.`);
+        }
         const sent = send(current, message);
+        if (!sent) pending = { tab: current, message, french: fr };
         return sent ? response(`Message envoyé à ${current.name}.`, `Message sent to ${current.name}.`)
           : response('Je ne peux pas vérifier que le champ Codex est vide. Vérifie-le avant de dicter à nouveau.',
             'I could not verify that the Codex composer is empty. Check it before dictating again.');
@@ -188,6 +277,10 @@ export function createCodexVoice({ cwd, tabs, favorites, open, send, read, summa
       const message = text.slice(dictate[0].length).trim();
       if (!message) return;
       pending = { tab, message, french };
+      if (activity?.(tab) === 'working') {
+        return local(`Codex travaille encore dans ${tab.name}, dossier ${tab.directory}. Je garde ton message : ${message}. Confirme quand Codex est disponible, ou annule.`,
+          `Codex is still working in ${tab.name}, folder ${tab.directory}. I kept your message: ${message}. Confirm when Codex is ready, or cancel.`);
+      }
       return local(`Pour ${tab.name} dans ${tab.directory}. Message : ${message}. Dis « confirme », « corrige » ou « annule ».`,
         `To ${tab.name} in ${tab.directory}. Message: ${message}. Say confirm, correct, or cancel.`);
     }
@@ -203,5 +296,5 @@ export function createCodexVoice({ cwd, tabs, favorites, open, send, read, summa
     }
   }
 
-  return { handle, cancel() { pending = undefined; } };
+  return { handle, get pending() { return Boolean(pending); }, cancel() { pending = undefined; } };
 }

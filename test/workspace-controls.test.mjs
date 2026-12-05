@@ -34,17 +34,15 @@ function fixture(t) {
   return { cwd, store, env, stub };
 }
 
-test('theme and custom accent are persisted across Echo launches', t => {
+test('a preset theme is persisted across Echo launches', t => {
   const { cwd, store, env } = fixture(t);
   const run = input => spawnSync(launcher, ['_chat'], { cwd, env, input, encoding: 'utf8' });
-  const set = run('/theme cranberry\n/theme-accent #89c5ee\n/theme-invert\n/theme unknown\n/quit\n');
+  const set = run('/theme ember-glow\n/theme unknown\n/quit\n');
   assert.equal(set.status, 0, set.stderr);
   assert.match(set.stdout, /Choose a theme/);
-  const reopened = run('/theme\n/theme-accent\n/quit\n');
-  assert.match(reopened.stdout, /Theme: cranberry/);
-  assert.match(reopened.stdout, /Accent: #89c5ee/);
-  assert.equal(store.get('workspaceTheme'), 'cranberry');
-  assert.equal(store.get('workspaceThemeInverted'), 'true');
+  const reopened = run('/theme\n/quit\n');
+  assert.match(reopened.stdout, /Theme: ember-glow/);
+  assert.equal(store.get('workspaceTheme'), 'ember-glow');
 });
 
 test('the command warns, rejects an inexact confirmation, and resets only Echo conversation data', t => {
@@ -214,23 +212,23 @@ try:
     expect(b'Workspace')
     keys(b'\x1b[17~')  # F6
     expect(b'Display')
-    click(5, 9)
+    click(5, 11)
     expect(b'System summary: off', b'Usage quotas: off')
-    click(5, 2)
+    click(5, 4)
     expect(b'System summary shown.')
     keys(b'\x1b')
     expect(b'System summary: on')
     keys(b'\x1b')
     expect(b'Display')
     keys(b'\x1b')
-    expect(b'Profile: Default')
-    click(5, 2)
+    expect(b'Disk')
+    click(5, 11)
     expect(b'Project filesystem:', b'Memory:', b'% used')
     keys(b'\x1b')
-    expect(b'Profile: Default')
+    expect(b'Disk')
     click(45, 1)
-    expect(b'Favorites')
-    click(5, 3)  # Shell
+    expect(b'Workspace actions', b'Favorites')
+    click(5, 6)  # Shell
     expect(b'Open Shell')
     keys(b'\r')
     expect(b'F5 Workspace')
@@ -244,13 +242,13 @@ try:
     expect(b'[ Shell ]')
     keys(b'2')
     expect(b'Open Shell')
-    click(5, 6)
+    click(5, 8)
     expect(b'/tmp/echo-controls-')
     keys(b'\r')
     expect(b'F5 Workspace')
     click(45, 1)
     expect(b'Favorites')
-    click(5, 2)  # Echo
+    click(5, 5)  # Echo
     expect(b'Open Echo')
     keys(b'\r')
     expect(b'F5 Workspace')
@@ -264,7 +262,7 @@ try:
     expect(b'Folder added')
     keys(b'\x1b[17~')  # F6
     expect(b'Reset conversations')
-    click(5, 7)
+    click(5, 9)
     expect(b'Permanently delete ALL Echo conversations')
     keys(b'RESET CONVERSATIONS')
     keys(b'\x1b')
@@ -288,9 +286,9 @@ finally:
   assert.equal(result.status, 0, result.stderr || result.error);
   assert.deepEqual(readFileSync(path.join(cwd, 'launches'), 'utf8').trim().split('\n').map(JSON.parse)
     .filter(args => args.includes('new-window')), [
-    ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', cwd, '-n', 'Shell'],
-    ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', selected, '-n', 'Shell'],
-    ['-L', 'test-workspace', 'new-window', '-t', 'echo:', '-c', cwd, '-n', 'Echo', 'echo-tui', '_chat'],
+    ['-L', 'test-workspace', 'new-window', '-a', '-t', 'echo:{end}', '-c', cwd, '-n', 'Shell'],
+    ['-L', 'test-workspace', 'new-window', '-a', '-t', 'echo:{end}', '-c', selected, '-n', 'Shell'],
+    ['-L', 'test-workspace', 'new-window', '-a', '-t', 'echo:{end}', '-c', cwd, '-n', 'Echo', 'echo-tui', '_chat'],
   ]);
   assert.deepEqual(store.db.prepare('SELECT * FROM messages').all(), []);
   assert.deepEqual(JSON.parse(store.get('workspaceFavorites')), [cwd, selected]);
@@ -360,6 +358,17 @@ try:
     move(5, b'r', [b'Shell', b'Echo', b'Third'])
     move(14, b'r', [b'Shell', b'Third', b'Echo'])
     move(26, b'l', [b'Shell', b'Echo', b'Third'])
+    os.write(master, b'\x02t')
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        indexes = subprocess.check_output(['tmux', '-S', socket, 'list-windows', '-F', '#{window_index}']).split()
+        if len(indexes) == 4:
+            assert indexes[-1] == b'5', indexes
+            break
+        time.sleep(.05)
+    else:
+        raise AssertionError('The shell shortcut did not append after the last tab')
+
 finally:
     client.terminate()
     client.wait(timeout=4)
@@ -466,11 +475,22 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     fs.writeSync(rollout, JSON.stringify({ timestamp: new Date().toISOString(), type: 'event_msg',
       payload: { type: 'task_complete', turn_id: 'test-turn', last_agent_message: 'Work complete' } }) + '\\n');
   }
+  if (line.startsWith('Give me a short morning handover')) {
+    console.log('Morning recap requested in Codex');
+    process.stdout.write('› ');
+  }
   const begin = line.match(/ECHO_[a-f0-9]+_BEGIN/)?.[0];
   const end = line.match(/ECHO_[a-f0-9]+_END/)?.[0];
+  if (line === 'dark-surface') {
+    console.log('\\x1b[48;2;73;40;100mNative prompt\\x1b[0m');
+    process.stdout.write('› ');
+  }
   if (line === 'show-approval') console.log('Would you like to run the following command?\\n  › 1. Yes, proceed\\n    2. No\\n  Press enter to confirm or esc to cancel');
-  if (line === 'resolve-approval') console.log('\\x1b[2J\\x1b[H› \\n  ? for shortcuts');
-  if (begin && end) console.log('• ' + begin + '\\nKeep the parser simple.\\n' + end);
+  if (line === 'resolve-approval') process.stdout.write('\\x1b[2J\\x1b[H› \\n  ? for shortcuts\\x1b[1A\\r\\x1b[2C');
+  if (begin && end) {
+    console.log('• ' + begin + '\\nKeep the parser simple.\\n' + end);
+    process.stdout.write('› ');
+  }
 });
 `);
   stub('awf', `
@@ -516,16 +536,30 @@ try:
     dock = wait_for(lambda: next(socket_dir.glob('tmux-*/*-dock'), None), 'Echo socket missing')
     workspace = dock.with_name(dock.name.removesuffix('-dock'))
     wait_for(lambda: 'Settings' in capture(), 'Echo view did not open')
+    def work_status():
+        return command('display-message', '-p', command('show-options', '-gv', 'status-format[1]'))
+    assert '0:Echo' in work_status()
+    assert command('display-message', '-p', '-t', 'echo:0.0', '#{E:@echo_protected_window}') == '1'
+    os.write(master, b'\x02&')
+    os.write(master, b'/quit\r')
+    wait_for(lambda: 'General stays open.' in capture(), 'General closed or did not explain why it stays open')
+    os.write(master, b'\x03')
+    assert tmux(dock, 'has-session', '-t', 'echo').returncode == 0
+
     greetings = pathlib.Path(os.environ['ECHO_DATA_DIR']) / 'greetings'
     wait_for(lambda: greetings.exists() and 'welcome-' in greetings.read_text(), 'Startup greeting did not play')
     command('set-option', '-t', 'echo', '@echo_openrouter', 'OpenRouter test quota')
     assert 'OpenRouter test quota' not in command('display-message', '-p', '#{E:status-right}')
     os.write(master, b'/display-quotas\r')
-    wait_for(lambda: 'OpenRouter test quota' in command('display-message', '-p', '#{E:status-right}'),
-             'Enabling usage quotas did not show them in the tab bar')
+    wait_for(lambda: any('OpenRouter test quota' in line for line in capture().splitlines()[-4:]),
+             'Enabling usage quotas did not show them in the chat footer')
     os.write(master, b'/display-quotas\r')
-    wait_for(lambda: 'OpenRouter test quota' not in command('display-message', '-p', '#{E:status-right}'),
-             'Disabling usage quotas did not hide them in the tab bar')
+    wait_for(lambda: 'OpenRouter test quota' not in capture(),
+             'Disabling usage quotas did not hide them from the chat footer')
+    os.write(master, b'/display-shortcuts\r')
+    wait_for(lambda: 'F1 Help' not in capture(), 'Keyboard hints remained visible')
+    os.write(master, b'/display-shortcuts\r')
+    wait_for(lambda: 'F1 Help' in capture(), 'Keyboard hints did not return')
 
     os.write(master, b'/workspace\r')
     wait_for(lambda: 'Details' in capture() and 'Open a dedicated Echo conversation' in capture(),
@@ -537,17 +571,22 @@ try:
                      if command('list-windows').count('2 panes') else None, 'Shell has no Echo panel')
     side = next(row.split()[0] for row in panes.splitlines() if dock.name in row)
     shell_window = command('display-message', '-p', '-t', side, '#{window_id}')
+    assert '0:Echo' not in work_status() and '1:Shell' in work_status()
     panel_env = {**os.environ, 'ECHO_TMUX_SOCKET': workspace.name, 'ECHO_DOCK_SOCKET': dock.name}
     requests = [subprocess.Popen([sys.argv[1], '_dock-panel', shell_window], env=panel_env) for _ in range(4)]
     assert all(request.wait(timeout=5) == 0 for request in requests)
     assert len(command('list-panes', '-t', shell_window, '-F', '#{pane_id}').splitlines()) == 2
 
     command('select-pane', '-t', side)
-    os.write(master, b'/theme raspberry\r')
-    wait_for(lambda: 'bg=#d7006f' in command('show-options', '-gwv', 'window-active-style'),
+    os.write(master, b'/theme ember-glow\r')
+    wait_for(lambda: 'bg=#22171c' in command('show-options', '-gwv', 'window-active-style'),
              'Shell and Echo backgrounds did not update')
-    wait_for(lambda: 'bg=#d7006f' in tmux(dock, 'show-options', '-gwv', 'window-style').stdout,
+    wait_for(lambda: 'bg=#22171c' in tmux(dock, 'show-options', '-gwv', 'window-style').stdout,
              'Echo dock background did not update')
+    ansi_option = 'pane-colours[4]'
+    shell_ansi = command('show-options', '-gwv', ansi_option)
+    assert shell_ansi.startswith('#') and shell_ansi == tmux(dock, 'show-options', '-gwv', ansi_option).stdout.strip()
+
     command('set-buffer', 'shared Echo draft')
     os.write(master, b'\x02]')
     wait_for(lambda: 'shared Echo draft' in capture('-t', side), 'Draft missing from Shell panel')
@@ -555,30 +594,179 @@ try:
     os.write(master, b'\x02C')
     wait_for(lambda: 'Codex*' in command('list-windows'), 'Codex tab did not open')
     wait_for(lambda: 'shared Echo draft' in capture('-t', 'echo:2.1'), 'Draft missing from Codex panel')
+    command('send-keys', '-t', 'echo:2.0', 'dark-surface', 'Enter')
+    command('select-pane', '-t', 'echo:2.1')
+    os.write(master, b'\x15/theme porcelain\r')
+    def guarded():
+        return command('show-options', '-pqv', '-t', 'echo:2.0', '@echo_native_contrast')
+    wait_for(guarded, 'The low-contrast native Codex surface did not get a readable palette')
+    assert 'bg=#fbfcff' in command('show-options', '-gwv', 'window-style')
+    assert 'fg=#fbfcff' in command('show-options', '-pqv', '-t', 'echo:2.0', 'window-style')
+    assert command('display-message', '-p', '#{pane_index}') == '1'
+    assert not command('show-options', '-pqv', '-t', 'echo:1.0', '@echo_native_contrast')
+    os.write(master, b'/theme ember-glow\r')
+    wait_for(lambda: 'bg=#22171c' in command('show-options', '-gwv', 'window-style'),
+             'Compatible theme did not apply')
+    wait_for(lambda: not guarded(), 'Native Codex contrast override did not clear on a compatible theme')
+    os.write(master, b'\x02]')
+    wait_for(lambda: 'shared Echo draft' in capture('-t', 'echo:2.1'), 'Draft missing from Codex panel')
     assert 'Native Codex ready' in capture('-t', 'echo:2.0')
     wait_for(lambda: command('display-message', '-p', '-t', 'echo:2.1', '#{pane_width}') == '80',
              'Wide Codex dock is not 80 columns')
+    command('select-pane', '-t', 'echo:2.1')
+    os.write(master, b'\x1b[23~')  # F11
+    wait_for(lambda: 'Morning recap requested in Codex' in capture('-t', 'echo:2.0'),
+             'Morning recap did not reach the active Codex session')
+    assert 'Morning recap requested in Codex' not in capture('-t', 'echo:1.0')
+    wait_for(lambda: command('display-message', '-p', '#{E:@echo_morning_available}') == '1',
+             'The coffee control should be available on Codex')
+    os.write(master, b'\x1b[<0;4;2M\x1b[<0;4;2m')
+    wait_for(lambda: capture('-t', 'echo:2.0').count('Morning recap requested in Codex') == 2,
+             'Coffee click did not send a recap request to Codex')
+
+
+    def click_menu_item(label, shortcut=None):
+        output = bytearray()
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            if select.select([master], [], [], .08)[0]:
+                output.extend(os.read(master, 65536))
+            if shortcut and label in re.sub(rb'\x1b(?:\[[0-?]*[ -/]*[@-~]|\([A-Z])', b'', output):
+                os.write(master, shortcut)
+                return
+            positions = list(re.finditer(rb'\x1b\[(\d+);(\d+)H', output))
+            for i, position in enumerate(positions):
+                end = positions[i + 1].start() if i + 1 < len(positions) else len(output)
+                line = re.sub(rb'\x1b(?:\[[0-?]*[ -/]*[@-~]|\([A-Z])', b'', output[position.end():end])
+                # The menu border and leading space precede the label.
+                if label in line:
+                    if shortcut:
+                        os.write(master, shortcut)
+                        return
+                    row, col = map(int, position.groups())
+                    offset = len(line[:line.index(label)].decode('utf-8', errors='ignore'))
+                    x = col + offset + 1
+                    os.write(master, f'\x1b[<35;{x};{row}M\x1b[<0;{x};{row}M\x1b[<0;{x};{row}m'.encode())
+                    return
+        raise AssertionError(f'Could not locate menu item {label!r}: {bytes(output[-1600:])!r}')
+
+    project = pathlib.Path(os.getcwd()) / 'second project'
+    project.mkdir()
+    def project_selected():
+        return tmux(dock, 'display-message', '-p', '-t', 'echo:', '#{pane_current_path}').stdout.strip() == str(project)
+
+    outer_tabs = command('list-windows', '-F', '#{window_id}')
+    os.write(master, b'\x1b[15~')  # F5
+    wait_for(lambda: 'New Echo tab' in capture('-t', 'echo:2.1'), 'Workspace did not offer a project chat')
+    os.write(master, b'\r')
+    wait_for(lambda: 'Open Echo in which folder?' in capture('-t', 'echo:2.1'), 'Folder picker did not open')
+    # Correct a character inside the path without using the pointer.
+    os.write(master, str(project).replace('second', 'secxond').encode() + b'\x1b[D' * len('ond project')
+             + b'\x7f\r')
+    wait_for(lambda: 'General' in command('display-message', '-p', '#{E:@echo_chat_row_1}') and project_selected(),
+             'Project chat did not appear in the Echo column')
+    assert command('list-windows', '-F', '#{window_id}') == outer_tabs
+    def project_tabs_status():
+        status = command('display-message', '-p', '#{E:@echo_chat_row_1}')
+        return status if 'range=user|echo@' in status and 'range=user|general@' in status else None
+    chat_status = wait_for(project_tabs_status, 'Project tabs did not appear in the status bar')
+    plain_chat_status = re.sub(r'#\[[^]]*\]', '', chat_status)
+    pane_width = int(command('display-message', '-p', '-t', 'echo:2.1', '#{pane_width}'))
+    assert plain_chat_status.startswith('│') and ' Echo ' in plain_chat_status and 'range=right' in chat_status and len(plain_chat_status) == pane_width + 1, chat_status
+    assert command('show-options', '-gwv', 'pane-border-indicators') == 'arrows'
+    assert '› Echo ' in plain_chat_status, plain_chat_status
+    os.write(master, b'\x02o')
+    wait_for(lambda: command('display-message', '-p', '#{pane_index}') == '0',
+             'Focus shortcut did not return to native Codex')
+    assert '› Echo ' not in work_status()
+    os.write(master, b'\x02o')
+    wait_for(lambda: command('display-message', '-p', '#{pane_index}') == '1',
+             'Focus shortcut did not return to Echo')
+
+    assert 'shared Echo draft' not in capture('-t', 'echo:2.1')
+    command('select-window', '-t', 'echo:1')
+    wait_for(lambda: project_selected(), 'Project selection did not follow the Shell view')
+    command('select-pane', '-t', side)
+    os.write(master, b'\x1b[20~')  # F9 goes back to General.
+    wait_for(lambda: 'shared Echo draft' in capture('-t', side), 'General draft was lost after switching chats')
+    os.write(master, b'\x1b[<0;149;2M\x1b[<0;149;2m')
+    wait_for(lambda: project_selected(), 'Clicking a chat in the top bar did not select it')
+    command('select-pane', '-t', side)
+    os.write(master, b'\x1b[20~')
+    wait_for(lambda: 'shared Echo draft' in capture('-t', side), 'Could not return to General')
+
+    command('select-window', '-t', 'echo:2')
+
     command('send-keys', '-t', 'echo:2.0', 'show-approval', 'Enter')
     command('select-window', '-t', 'echo:1')
     wait_for(lambda: command('show-options', '-wqv', '-t', 'echo:2', '@echo_codex_waiting') == '1',
              'Inactive Codex tab was not marked for approval')
     marked_format = command('display-message', '-p', '-t', 'echo:2.0', '#{E:window-status-format}')
-    assert 'bg=#ffd166' in marked_format and '! 2:Codex' in re.sub(r'#\[[^]]*\]', '', marked_format), marked_format
+    assert 'bg=#' in marked_format and '! 2:Codex' in re.sub(r'#\[[^]]*\]', '', marked_format), marked_format
+    assert re.search(r'bg=#edca77[^]]*\] ! 2:Codex ', marked_format), marked_format
+    for status_row in (0, 2):
+        cap = command('display-message', '-p', '-t', 'echo:2.0',
+                      command('show-options', '-gv', f'status-format[{status_row}]'))
+        assert '#[bg=#edca77]' + ' ' * len(' ! 2:Codex ') in cap, cap
+
     command('send-keys', '-t', 'echo:2.0', 'resolve-approval', 'Enter')
     wait_for(lambda: not command('show-options', '-wqv', '-t', 'echo:2', '@echo_codex_waiting'),
              'Codex tab stayed marked after approval closed')
+    command('set-option', '-w', '-t', 'echo:2', '@echo_codex_unread', '1')
+    wait_for(lambda: not command('show-options', '-wqv', '-t', 'echo:2', '@echo_codex_unread'),
+             'An unread flag with no tracked completion survived')
     command('send-keys', '-t', 'echo:2.0', 'finish-turn', 'Enter')
     chimes = pathlib.Path(os.environ['ECHO_DATA_DIR']) / 'chimes'
-    wait_for(lambda: chimes.exists() and command('show-options', '-wqv', '-t', 'echo:2', '@echo_codex_unread') == '1',
-             'Background Codex completion did not chime and mark the tab')
+    def unread_timestamp():
+        value = command('show-options', '-wqv', '-t', 'echo:2', '@echo_codex_unread')
+        return value if len(value) == 13 and value.isdigit() else None
+
+    marked_at = wait_for(lambda: chimes.exists() and unread_timestamp(),
+                         'Background Codex completion did not chime and mark the tab')
     completed_format = command('display-message', '-p', '-t', 'echo:2.0', '#{E:window-status-format}')
     assert '• 2:Codex' in re.sub(r'#\[[^]]*\]', '', completed_format), completed_format
+    command('send-keys', '-t', 'echo:2.0', 'show-approval', 'Enter')
+    wait_for(lambda: command('show-options', '-wqv', '-t', 'echo:2', '@echo_codex_waiting') == '1',
+             'Approval did not appear alongside the unread badge')
+    combined = command('display-message', '-p', '-t', 'echo:2.0', '#{E:window-status-format}')
+    assert '! • 2:Codex' in re.sub(r'#\[[^]]*\]', '', combined), combined
+    command('send-keys', '-t', 'echo:2.0', 'resolve-approval', 'Enter')
+    rollout = next(pathlib.Path(os.environ['ECHO_DATA_DIR']).glob('rollout-*.jsonl'))
+    hidden_rollout = rollout.with_suffix('.offline')
+    rollout.rename(hidden_rollout)
+    time.sleep(1.7)
+    assert unread_timestamp() == marked_at, 'The badge disappeared while the rollout was unavailable'
+    hidden_rollout.rename(rollout)
     command('select-window', '-t', 'echo:2')
     wait_for(lambda: not command('show-options', '-wqv', '-t', 'echo:2', '@echo_codex_unread'),
              'Visiting Codex did not clear the completion mark')
     assert len(chimes.read_text().splitlines()) == 1
+    command('select-window', '-t', 'echo:1')
+    seen_through = wait_for(lambda: command('show-options', '-wqv', '-t', 'echo:2', '@echo_codex_seen_through'),
+                            'Leaving Codex did not record when the tab was last visible')
+    # Simulate the rollout writing a completion that was already visible before switching.
+    from datetime import datetime, timezone
+    rollout = next(pathlib.Path(os.environ['ECHO_DATA_DIR']).glob('rollout-*.jsonl'))
+    import json
+    with rollout.open('a') as log:
+        print(json.dumps({'timestamp': datetime.fromtimestamp((int(seen_through) - 5) / 1000, timezone.utc).isoformat(),
+                          'type': 'event_msg', 'payload': {'type': 'task_complete',
+                          'turn_id': 'visible-before-switch', 'last_agent_message': 'Already seen'}}), file=log)
+    time.sleep(1.7)
+    assert not command('show-options', '-wqv', '-t', 'echo:2', '@echo_codex_unread')
+    assert len(chimes.read_text().splitlines()) == 1
 
     command('select-window', '-t', 'echo:2')
+    # Allow the asynchronous resize from the tab switch to finish before dragging.
+    time.sleep(.25)
+    os.write(master, b'\x02\x1b[1;5D')
+    wait_for(lambda: command('display-message', '-p', '-t', 'echo:2.1', '#{pane_width}') == '85',
+             'Keyboard did not widen the dock')
+    width_file = pathlib.Path(os.environ['ECHO_DATA_DIR']) / ('workspace-' + workspace.name.removeprefix('echo-') + '.dock-width')
+    assert width_file.read_text() == '85'
+    os.write(master, b'\x02\x1b[1;5C')
+    wait_for(lambda: command('display-message', '-p', '-t', 'echo:2.1', '#{pane_width}') == '80',
+             'Keyboard did not narrow the dock')
     # Send the same SGR events as dragging the divider left in a terminal.
     border = int(command('display-message', '-p', '-t', 'echo:2.1', '#{pane_left}'))
     def mouse(button, col, end='M'):
@@ -609,14 +797,12 @@ try:
     command('select-window', '-t', 'echo:1')
     wait_for(lambda: shown_width(side) == dock_width() == '61', 'Shell and Codex use different Echo widths')
     command('select-window', '-t', 'echo:0')
-    wait_for(lambda: dock_width() == shown_width('echo:0.0') and int(dock_width() or 0) > int(shown_width('echo:2.1') or 0),
-             'Echo stayed at dock width after switching to the full tab')
-    wait_for(lambda: capture('-t', 'echo:0.0').split('\n', 1)[0].find('Settings') > 60,
-             'Echo did not redraw the full-width header before input')
+    wait_for(lambda: command('display-message', '-p', '#{window_index}') == '1',
+             'The hidden standalone Echo view could still be selected')
     command('select-window', '-t', 'echo:2')
     wait_for(lambda: dock_width() == shown_width('echo:2.1'),
              'Echo stayed at full width after returning to the dock')
-    wait_for(lambda: 'Settings' in capture('-t', 'echo:2.1').split('\n', 1)[0],
+    wait_for(lambda: any('Settings' in line for line in capture('-t', 'echo:2.1').splitlines()[:3]),
              'Echo did not redraw the narrow header before input')
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 26, 150, 0, 0))
     os.kill(int(command('list-clients', '-F', '#{client_pid}')), signal.SIGWINCH)
@@ -627,13 +813,19 @@ try:
     wait_for(lambda: shown_width('echo:2.1') == dock_width() == '61',
              'Echo did not narrow again with the terminal')
 
+    os.write(master, b'\x02R')
+    click_menu_item(b'Watch', b'w')
+    wait_for(lambda: '[ 2 · Codex ]' in capture('-t', 'echo:2.1'), 'Echo cup did not open Watch')
+    os.write(master, b'\x03')
+    wait_for(lambda: '[ 2 · Codex ]' not in capture('-t', 'echo:2.1'), 'Watch did not close')
     command('select-pane', '-t', 'echo:2.1')
     os.write(master, b'\x15/workspace\r')
     wait_for(lambda: 'Favorites' in capture('-t', 'echo:2.1'), 'Workspace did not open in the narrow dock')
-    os.write(master, b'\x1b[A\r')
-    wait_for(lambda: '[ Switch ]' in capture('-t', 'echo:2.1') and '[ Watch ]' in capture('-t', 'echo:2.1'),
-             'Narrow workspace details: ' + dock_width() + '/' + shown_width('echo:2.1') + '\n' + capture('-t', 'echo:2.1'))
-    os.write(master, b'w')
+    os.write(master, b'\x1b')
+    wait_for(lambda: 'Workspace actions' not in capture('-t', 'echo:2.1'), 'Workspace did not close')
+    os.write(master, b'\x15/watch\r')
+    wait_for(lambda: '[ 2 · Codex ]' in capture('-t', 'echo:2.1'), 'Watch did not reopen from the composer')
+    os.write(master, b'\r')
     wait_for(lambda: 'Ask Codex for a summary' in capture('-t', 'echo:2.1'), 'Watch summary menu missing')
     os.write(master, b'\r')
     wait_for(lambda: 'Paste request' in capture('-t', 'echo:2.1'), 'Watch paste button missing')
@@ -665,14 +857,25 @@ try:
     first, second = map(json.loads, requests.read_text().splitlines())
     assert first['terminalCapture'] == 'Edited: keep the parser simple.'
     assert 'terminalCapture' not in second
-    wait_for(lambda: 'Ready' in capture('-t', 'echo:2.1'), 'Echo stayed busy')
+    wait_for(lambda: 'Thinking' not in capture('-t', 'echo:2.1'), 'Echo stayed busy')
     native_pid = command('display-message', '-p', '-t', 'echo:2.0', '#{pane_pid}')
-    echo_pid = tmux(dock, 'display-message', '-p', '#{pane_pid}').stdout.strip()
+    def chat_panes():
+        rows = tmux(dock, 'list-panes', '-s', '-t', 'echo:',
+                    '-F', '#{pane_id}\t#{pane_pid}\t#{pane_current_path}').stdout.splitlines()
+        return {pane: (pid, folder) for pane, pid, folder in (row.split('\t') for row in rows)}
+
+    def chats_reloaded(before):
+        after = chat_panes()
+        return after.keys() == before.keys() and all(
+            after[pane][0] != pid and after[pane][1] == folder
+            for pane, (pid, folder) in before.items())
+
+    chats_before = chat_panes()
+    assert len(chats_before) == 2
     command('copy-mode', '-t', side)
     command('copy-mode', '-t', 'echo:1.0')
     os.write(master, b'/reload\r')
-    wait_for(lambda: tmux(dock, 'display-message', '-p', '#{pane_pid}').stdout.strip() not in ('', echo_pid),
-             'Echo process did not reload')
+    wait_for(lambda: chats_reloaded(chats_before), '/reload did not restart both chats in their existing tabs')
     assert command('display-message', '-p', '-t', 'echo:2.0', '#{pane_pid}') == native_pid
     assert command('display-message', '-p', '-t', side, '#{pane_in_mode}') == '0'
     assert command('display-message', '-p', '-t', 'echo:1.0', '#{pane_in_mode}') == '1'
@@ -685,35 +888,18 @@ try:
     active_format = command('show-options', '-gwv', 'window-status-current-format')
     assert '[#I:#W]' in active_format
     assert active_format == command('display-message', '-p', '-t', 'echo:2', '#{window-status-current-format}')
-    def click_menu_item(label, shortcut=None):
-        output = bytearray()
-        deadline = time.monotonic() + 4
-        while time.monotonic() < deadline:
-            if select.select([master], [], [], .08)[0]:
-                output.extend(os.read(master, 65536))
-            positions = list(re.finditer(rb'\x1b\[(\d+);(\d+)H', output))
-            for i, position in enumerate(positions):
-                end = positions[i + 1].start() if i + 1 < len(positions) else len(output)
-                line = re.sub(rb'\x1b(?:\[[0-?]*[ -/]*[@-~]|\([A-Z])', b'', output[position.end():end])
-                # The menu border and leading space precede the label.
-                if label in line:
-                    if shortcut:
-                        os.write(master, shortcut)
-                        return
-                    row, col = map(int, position.groups())
-                    offset = len(line[:line.index(label)].decode('utf-8', errors='ignore'))
-                    x = col + offset + 1
-                    os.write(master, f'\x1b[<35;{x};{row}M\x1b[<0;{x};{row}M\x1b[<0;{x};{row}m'.encode())
-                    return
-        raise AssertionError(f'Could not locate menu item {label!r}: {bytes(output[-1600:])!r}')
-
-    os.write(master, b'\x1b[<2;21;1M\x1b[<2;21;1m')
-    click_menu_item(b'Tab outline    (c)')
-    click_menu_item(b'Mint')
-    wait_for(lambda: command('show-options', '-wqv', '-t', 'echo:2', '@echo_tab_outline') == '#88f4ce',
-             'The right-click menu did not apply mint to the selected tab')
+    work_width = int(command('display-message', '-p', '-t', 'echo:2.0', '#{pane_width}'))
+    tab_x = work_width - 3
+    os.write(master, f'\x1b[<2;{tab_x};2M\x1b[<2;{tab_x};2m'.encode())
+    click_menu_item(b'Tab outline    (c)', b'c')
+    click_menu_item(b'Alert', b'p')
+    os.write(master, b'\x02<')
+    click_menu_item(b'Tab outline', b'c')
+    click_menu_item(b'Alert', b'p')
+    wait_for(lambda: command('show-options', '-wqv', '-t', 'echo:2', '@echo_tab_outline') == 'rose',
+             'The right-click menu did not apply Alert to the selected tab')
     outline = command('display-message', '-p', '-t', 'echo:2.0', '#{E:window-status-current-format}')
-    assert 'fg=#88f4ce' in outline and outline.count('│') == 2, outline
+    assert 'fg=#' in outline and outline.count('│') == 2, outline
     assert command('show-options', '-v', '-t', 'echo', 'status') == '3'
     upper = command('display-message', '-p', '-t', 'echo:2.0', command('show-options', '-gv', 'status-format[0]'))
     lower = command('display-message', '-p', '-t', 'echo:2.0', command('show-options', '-gv', 'status-format[2]'))
@@ -721,12 +907,16 @@ try:
     assert '└' + '─' * len(' ▸ [2:Codex] ') + '┘' in lower, lower
     plain_outline = re.sub(r'#\[[^]]*\]', '', outline).strip()
     assert plain_outline == '│ ▸ [2:Codex] │', plain_outline
+    edge_style = re.search(r'#\[fg=#[0-9a-f]{6} bg=#[0-9a-f]{6}\](?=│)', outline).group()
+    assert edge_style + '┌' in upper, upper
+    assert edge_style + '└' in lower, lower
+    inactive_outline = command('display-message', '-p', '-t', 'echo:2.0', '#{E:window-status-format}')
+    assert inactive_outline.count(edge_style + '│') == 2, inactive_outline
     command('select-pane', '-t', 'echo:2.1')
     os.write(master, b'p')  # Favorite from the tab details.
     wait_for(lambda: 'Optional Codex session UUID' in capture('-t', 'echo:2.1'), 'Favorite session prompt missing')
     command('set-option', '-wu', '-t', 'echo:2', '@echo_tab_outline')
-    wait_for(lambda: command('show-options', '-v', '-t', 'echo', 'status') == 'on',
-             'The tab bar did not return to one row after clearing the final outline')
+    assert command('show-options', '-v', '-t', 'echo', 'status') == '3'
     favorite_id = '12345678-1234-1234-1234-123456789abc'
     os.write(master, b'\x15' + favorite_id.encode() + b'\r')
     wait_for(lambda: 'Codex · /' in capture('-t', 'echo:2.1'), 'Session favorite was not saved')
@@ -764,14 +954,26 @@ try:
     command('select-pane', '-t', target)
     os.write(master, b'/copy\r')
     wait_for(lambda: command('show-buffer') == 'Watch test reply', 'Echo reply did not reach the tmux buffer')
+    wait_for(lambda: 'Reply copied' in capture('-t', target) and 'Running command' not in capture('-t', target),
+             'Copy command did not finish drawing the transcript')
     left = int(command('display-message', '-p', '-t', target, '#{pane_left}'))
     top = int(command('display-message', '-p', '-t', target, '#{pane_top}'))
-    lines = capture('-t', target).splitlines()
+    lines = tmux(workspace, 'capture-pane', '-p', '-t', target).stdout.splitlines()
     row = next(index for index, line in enumerate(lines) if 'Watch test reply' in line)
     x = left + lines[row].index('Watch test reply') + 1
-    y = top + row + 2
+    status_rows = int(command('show-options', '-v', '-t', 'echo', 'status'))
+    y = top + row + status_rows + 1
     os.write(master, f'\x1b[<0;{x};{y}M\x1b[<32;{x + 4};{y}M\x1b[<0;{x + 4};{y}m'.encode())
     wait_for(lambda: command('show-buffer') == 'Watch', 'Mouse drag did not copy only the selected Echo text')
+    command('set-buffer', 'keyboard copy pending')
+    os.write(master, b'\x1b[24~')
+    wait_for(lambda: 'Space starts selection' in capture('-t', target), 'Keyboard copy mode did not open')
+    lines = tmux(workspace, 'capture-pane', '-p', '-t', target).stdout.splitlines()
+    row = next(index for index, line in enumerate(lines) if 'Watch test reply' in line)
+    column = lines[row].index('Watch test reply')
+    os.write(master, b'\x1b[B' * (row - 3) + b'\x1b[C' * (column - 2) + b' ' + b'\x1b[C' * 4 + b'\r')
+    wait_for(lambda: command('show-buffer') == 'Watch', 'Keyboard selection did not copy the same passage')
+
     os.write(master, b'\x1b[15~3')
     wait_for(lambda: 'Saved workspaces' in capture('-t', target), 'Favorites does not list saved workspaces')
     os.write(master, b'\x1b[A\r')
@@ -784,17 +986,18 @@ try:
     wait_for(lambda: 'Saved sessions opened.' in capture('-t', target), 'Workspace group did not open')
     assert command('list-panes', '-s', '-t', 'echo:', '-F', '#{pane_id} #{pane_pid}') == original_panes
     command('select-pane', '-t', target)
-    os.write(master, b'\x1b[15~7')
+    os.write(master, b'\x02R')
+    click_menu_item(b'End-of-day recap', b'r')
     wait_for(lambda: 'End-of-day recap · ' in capture('-t', target), 'Daily recap was not saved in chat')
     import sqlite3
     with sqlite3.connect(pathlib.Path(os.environ['ECHO_DATA_DIR']) / 'echo.sqlite') as database:
         row = database.execute("SELECT value FROM settings WHERE key LIKE 'lastDailyRecap:%'").fetchone()
         assert row and 'Keep the parser simple.' in row[0], row
     os.write(master, b'\x1b[15~')  # F5 opens Workspace
-    wait_for(lambda: 'Leave Echo' in capture('-t', target), 'Leave Echo action missing')
-    left = int(command('display-message', '-p', '-t', target, '#{pane_left}'))
-    os.write(master, f'\x1b[<0;{left + 5};8M\x1b[<0;{left + 5};8m'.encode())
-    wait_for(lambda: child.poll() is not None, 'Leave Echo did not detach')
+    wait_for(lambda: 'Workspace actions' in capture('-t', target), 'Workspace menu did not open')
+    assert 'Leave Echo' not in capture('-t', target)
+    os.write(master, b'\x02Q')
+    wait_for(lambda: child.poll() is not None, 'Keyboard detach did not leave the workspace running')
     assert child.wait(timeout=5) == 0
     assert tmux(dock, 'has-session').returncode == 0
     child = subprocess.Popen([sys.argv[1]], stdin=slave, stdout=slave, stderr=slave)
@@ -829,6 +1032,9 @@ try:
         return ('Codex env -u ECHO_CHAT_API_KEY codex resume ' + favorite_id in panes
                 and 'Second Codex env -u ECHO_CHAT_API_KEY codex resume ' + new_id in panes)
     wait_for(resumed, 'Fresh workspace did not resume both exact conversations')
+    wait_for(lambda: str(project) in tmux(dock, 'list-windows', '-F', '#{pane_current_path}').stdout,
+             'Fresh workspace did not restore the project chat')
+
     assert 'Second Codex #c3a6ff' in command('list-windows', '-F', '#{window_name} #{@echo_tab_outline}')
     wait_for(lambda: any(row.startswith('92 ') and dock.name in row and 'ECHO_DOCK_VIEW=1' in row
                          for row in command('list-panes', '-F', '#{pane_width} #{pane_start_command}').splitlines()),
@@ -837,13 +1043,39 @@ try:
     wait_for(lambda: command('list-windows', '-F', '#{window_name}').splitlines()
              == ['Echo', 'Shell', 'Codex', 'Second Codex', 'Shell'],
              'Explicit shell launch did not preserve the saved workspace')
-    command('select-window', '-t', 'echo:0')
-    command('select-pane', '-t', 'echo:0.0')
-    wait_for(lambda: 'Settings' in capture('-t', 'echo:0.0'), 'Restored Echo chat did not open')
+    command('select-window', '-t', 'echo:1')
+    command('select-pane', '-t', 'echo:1.1')
+    wait_for(lambda: 'Settings' in capture('-t', 'echo:1.1'), 'Restored Echo chat did not open')
     os.write(master, b'/clear\r')
-    wait_for(lambda: 'End-of-day recap · ' not in capture('-t', 'echo:0.0'), 'Recap still on screen after clearing')
+    wait_for(lambda: 'End-of-day recap · ' not in capture('-t', 'echo:1.1'), 'Recap still on screen after clearing')
     os.write(master, b'/last-recap\r')
-    wait_for(lambda: 'Keep the parser simple.' in capture('-t', 'echo:0.0'), 'Last recap missing after reopening')
+    wait_for(lambda: 'Keep the parser simple.' in capture('-t', 'echo:1.1'), 'Last recap missing after reopening')
+    os.write(master, b'\x1b[21~')  # F10 selects the restored project chat.
+    wait_for(project_selected, 'Restored project could not be selected')
+    chats_before = chat_panes()
+    work_before_reload = command('list-panes', '-s', '-F', '#{window_id} #{pane_id} #{pane_pid}')
+    import shlex
+    command('send-keys', '-t', 'echo:1.0', shlex.quote(sys.argv[1]) + ' reload', 'Enter')
+    wait_for(lambda: chats_reloaded(chats_before), 'Shell reload did not restart both chats')
+    assert project_selected(), 'Shell reload changed the selected chat'
+    assert command('list-panes', '-s', '-F', '#{window_id} #{pane_id} #{pane_pid}') == work_before_reload
+    command('select-window', '-t', 'echo:1')
+    work_tabs = command('list-panes', '-s', '-F', '#{window_id} #{pane_id} #{pane_pid}')
+    os.write(master, b'\x02>')
+    click_menu_item(b'Close project chat', b'x')
+    wait_for(lambda: str(project) not in tmux(dock, 'list-windows', '-F', '#{pane_current_path}').stdout,
+             'The project tab menu did not close the selected chat')
+    assert command('list-panes', '-s', '-F', '#{window_id} #{pane_id} #{pane_pid}') == work_tabs
+    assert command('display-message', '-p', '#{window_index}') == '1'
+    wait_for(lambda: 'Settings' in capture('-t', 'echo:1.1'), 'General did not remain available after closing the project')
+
+    for index in command('list-windows', '-F', '#{window_index}').splitlines():
+        if index != '0':
+            command('kill-window', '-t', 'echo:' + index)
+    wait_for(lambda: command('display-message', '-p', '#{window_index}') == '0' and '0:Echo' in work_status(),
+             'Closing the last work tab did not restore the standalone Echo view')
+    wait_for(lambda: 'Settings' in capture('-t', 'echo:0.0'), 'The standalone Echo view did not redraw')
+
 finally:
     for socket_file in socket_dir.glob('tmux-*/echo-*'):
         tmux(socket_file, 'kill-server')

@@ -35,6 +35,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,cwd TEXT NOT NULL,summary TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(id),role TEXT NOT NULL,text TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'completed',created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS message_audio(
+        message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        type TEXT NOT NULL, bytes BLOB NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS messages_session ON messages(session_id,created);
       CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY,scope TEXT NOT NULL,cwd TEXT NOT NULL DEFAULT '',text TEXT NOT NULL,state TEXT NOT NULL,source TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS project_documents(id TEXT PRIMARY KEY, cwd TEXT NOT NULL, data TEXT NOT NULL,
@@ -97,6 +101,21 @@ export class Store {
   session(id,title,cwd){const now=Date.now();this.db.prepare('INSERT OR IGNORE INTO sessions(id,title,cwd,created,updated) VALUES(?,?,?,?,?)').run(id,title,cwd,now,now);return this.getSession(id);}
   getSession(id){return this.db.prepare('SELECT * FROM sessions WHERE id=?').get(id);}
   getMessages(id){return this.db.prepare('SELECT * FROM messages WHERE session_id=? ORDER BY created,rowid').all(id);}
+  recentMessages(id, limit) {
+    return this.db.prepare(`SELECT m.role,m.text,a.message_id AS audioId FROM messages m
+      LEFT JOIN message_audio a ON a.message_id=m.id
+      WHERE m.session_id=? ORDER BY m.created DESC,m.rowid DESC LIMIT ?`)
+      .all(id, limit).reverse();
+  }
+  saveMessageAudio(id, type, bytes) {
+    this.db.prepare(`INSERT INTO message_audio (message_id,type,bytes)
+      SELECT id,?,? FROM messages WHERE id=?`).run(type, bytes, id);
+  }
+
+  messageAudio(session, id) {
+    return this.db.prepare(`SELECT a.type,a.bytes FROM message_audio a
+      JOIN messages m ON m.id=a.message_id WHERE m.session_id=? AND m.id=?`).get(session, id);
+  }
   sessions(){return this.db.prepare('SELECT * FROM sessions ORDER BY updated DESC,rowid DESC').all();}
   rename(id,title){this.db.prepare('UPDATE sessions SET title=?,updated=? WHERE id=?').run(title,Date.now(),id);}
   summary(id,text){this.db.prepare('UPDATE sessions SET summary=?,updated=? WHERE id=?').run(text,Date.now(),id);}
@@ -144,6 +163,14 @@ export class Store {
   }
 
   memories(cwd,{pending=false}={}){return this.db.prepare("SELECT * FROM memories WHERE state=? AND (scope='personal' OR cwd=?) ORDER BY created DESC,rowid DESC").all(pending?'pending':'active',cwd);}
+  otherProjectMemories(cwd) {
+    return this.db.prepare(`SELECT * FROM memories WHERE state='active' AND scope='project' AND cwd<>?
+      ORDER BY created DESC,rowid DESC LIMIT 300`).all(cwd);
+  }
+  otherProjectReferences(cwd) {
+    return this.db.prepare(`SELECT * FROM cards WHERE cwd<>'' AND cwd<>? AND enabled=1
+      AND id NOT LIKE 'vision-%' ORDER BY rowid DESC LIMIT 300`).all(cwd);
+  }
   memory(id){return this.db.prepare('SELECT * FROM memories WHERE id=?').get(id);}
   approve(id){this.db.prepare("UPDATE memories SET state='active' WHERE id=?").run(id);}
   editMemory(id, text) {

@@ -5,3 +5,7 @@
 .data/
 
 node_modules/
+
+# Echo Remote pairing keys in custom data directories
+remote-*.key
+remote-*.key.*

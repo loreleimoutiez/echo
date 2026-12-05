@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { dockConversations } from './dock-conversations.mjs';
 import { tmuxArgument, workspaceDirectory, workspaceTabArgs } from './workspace-controls.mjs';
 
 const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
@@ -19,7 +20,7 @@ function procFile(filename) {
 export function codexProcess(pid) {
   const pending = [pid];
   const seen = new Set();
-  let detected = false;
+  let processPid;
   while (pending.length && seen.size < 128) {
     const current = pending.shift();
     if (seen.has(current)) continue;
@@ -27,7 +28,7 @@ export function codexProcess(pid) {
     const args = procFile(`/proc/${current}/cmdline`).split('\0');
     const command = path.basename(args[0]);
     if (command === 'codex' || (command === 'node' && path.basename(args[1] || '') === 'codex')) {
-      detected = true;
+      processPid ??= current;
       const ids = new Set();
       const rollouts = new Map();
       try {
@@ -47,12 +48,12 @@ export function codexProcess(pid) {
       } catch { /* The process may exit during discovery. */ }
       if (ids.size === 1) {
         const [id] = ids;
-        return { detected: true, id, rollout: rollouts.get(id) };
+        return { detected: true, processPid: current, id, rollout: rollouts.get(id) };
       }
       const resume = args.indexOf('resume');
       if (resume >= 0) {
         const id = args.slice(resume + 1).find(value => sessionId.test(value));
-        if (id) return { detected: true, id };
+        if (id) return { detected: true, processPid: current, id };
       }
     }
     try {
@@ -62,7 +63,7 @@ export function codexProcess(pid) {
       }
     } catch { /* The process may exit during discovery. */ }
   }
-  return { detected };
+  return { detected: Boolean(processPid), processPid };
 }
 
 export function savedWorkspace(file) {
@@ -82,7 +83,7 @@ export function savedTabArgs(tab, base) {
 }
 
 function restoreTabOutline(socket, target, outline) {
-  if (/^#[0-9a-f]{6}$/i.test(outline ?? '')) {
+  if (/^(?:#[0-9a-f]{6}|violet|green|blue|rose|gold)$/i.test(outline ?? '')) {
     tmux(socket, ['set-option', '-w', '-t', target, '@echo_tab_outline', outline]);
   }
 }
@@ -135,11 +136,16 @@ export function captureWorkspace(socket, dock, file, serverPid) {
     const explicit = new RegExp(`\\bcodex resume (${uuid})(?: |$)`, 'i').exec(start)?.[1];
     entries.set(index, { index, mode, name, directory, id: codex.id ?? explicit, outline: outline || undefined });
   }
+  let chatDirectories;
+  let activeChatDirectory;
   if (mainDirectory) {
-    const result = tmux(dock, ['display-message', '-p', '-t', 'echo:', '#{pane_current_path}']);
-    if (result.status === 0) mainDirectory = result.stdout.trimEnd();
+    const tabs = dockConversations(args => tmux(dock, args).stdout || '');
+    mainDirectory = tabs.find(tab => !tab.project)?.directory ?? mainDirectory;
+    chatDirectories = tabs.filter(tab => tab.project).map(tab => tab.directory);
+    activeChatDirectory = tabs.find(tab => tab.project && tab.active)?.directory;
   }
-  const snapshot = JSON.stringify({ version: 1, mainDirectory, mainIndex, mainName, mainOutline, active, tabs: [...entries.values()] });
+  const snapshot = JSON.stringify({ version: 1, mainDirectory, mainIndex, mainName, mainOutline, active,
+    tabs: [...entries.values()], chatDirectories, activeChatDirectory });
   try {
     if (existsSync(file) && readFileSync(file, 'utf8') === snapshot) return true;
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });

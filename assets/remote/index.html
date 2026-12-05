@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>Echo Remote</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="/echo-192.png">
+  <link rel="apple-touch-icon" href="/echo-192.png">
+
+  <link rel="stylesheet" href="/style.css">
+  <link id="echo-theme" rel="stylesheet" href="/theme.css">
+  <script defer src="/client.js"></script>
+</head>
+<body>
+  <main>
+    <section id="pairing" class="sign-in" aria-labelledby="sign-in-title">
+      <div class="sign-in-card">
+        <p class="brand"><img src="/cup.svg" alt="" width="24" height="24">echo<span> remote</span></p>
+        <h1 id="sign-in-title" data-en="Connect to Echo">Se connecter à Echo</h1>
+        <p class="muted" data-en="Use the access code shown on your computer.">Saisis le code affiché sur ton ordinateur.</p>
+        <label for="code" data-en="Access code">Code d’accès</label>
+        <input id="code" type="password" autocomplete="off" spellcheck="false">
+        <label id="remember-option" class="check" hidden><input id="remember" type="checkbox"> <span data-en="Remember this device">Mémoriser cet appareil</span></label>
+        <button id="connect" class="primary" type="button" data-en="Connect">Se connecter</button>
+        <p id="sign-in-status" class="feedback" role="status"></p>
+      </div>
+    </section>
+
+    <section id="workspace" class="workspace" aria-label="Espace de travail Echo Remote" data-en-label="Echo Remote workspace" hidden>
+      <header class="topbar">
+        <div class="remote-identity">
+          <h1 class="brand" id="workspace-title" tabindex="-1"><img src="/cup.svg" alt="" width="24" height="24">echo<span> remote</span></h1>
+          <p id="status" role="status">Prêt</p>
+        </div>
+        <div class="settings">
+          <button id="toggle-tabs" type="button" aria-controls="open-tabs-panel" aria-expanded="false"><span id="tabs-label" data-en="Tabs">Onglets</span><span id="tab-indicator" aria-hidden="true" hidden></span></button>
+          <button id="voice" class="icon-button call-button" type="button" aria-pressed="false" aria-label="Appeler Echo" title="Appeler Echo">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3.5h3l1.5 4-2 2c1.6 3.4 3.6 5.4 7 7l2-2 4 1.5v3a2 2 0 0 1-2.2 2C10.8 20.3 3.7 13.2 3 5.7A2 2 0 0 1 5 3.5Z"/></svg>
+          </button>
+          <details id="remote-options" class="remote-options">
+            <summary class="icon-button" aria-label="Options Echo" data-en-label="Echo options">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+            </summary>
+            <div class="options-panel">
+              <button id="browse-directories" type="button" data-en="Explore folders">Explorer les dossiers</button>
+              <select id="language" aria-label="Langue" data-en-label="Language"><option value="fr-FR">Français</option><option value="en-US">English</option></select>
+              <details id="quota-panel" class="quota-panel">
+                <summary data-en="Usage quotas">Quotas d’utilisation</summary>
+                <dl>
+                  <dt>Codex</dt><dd id="quota-codex">—</dd>
+                  <dt>OpenRouter</dt><dd id="quota-openrouter">—</dd>
+                  <dt>ElevenLabs</dt><dd id="quota-elevenlabs">—</dd>
+                </dl>
+              </details>
+              <button id="stop" type="button" data-en="Stop audio">Arrêter le son</button>
+              <button id="forget" type="button" data-en="Sign out">Se déconnecter</button>
+            </div>
+          </details>
+        </div>
+      </header>
+
+      <div class="panels">
+        <section id="open-tabs-panel" class="panel session-panel" aria-labelledby="session-title">
+          <div class="panel-head"><div><h2 id="session-title" tabindex="-1" data-en="Open tabs">Onglets ouverts</h2><p id="tab-summary" class="muted tab-summary" role="status"></p></div><div class="conversation-actions"><button id="browse-from-tabs" type="button" data-en="Folders">Dossiers</button><button id="refresh" type="button" data-en="Refresh">Actualiser</button></div></div>
+          <div class="session-search">
+            <label class="sr-only" for="tab-search" data-en="Find a tab">Rechercher un onglet</label>
+            <input id="tab-search" type="search" autocomplete="off" placeholder="Rechercher un onglet…" data-en-placeholder="Find a tab…">
+          </div>
+          <ul id="sessions" class="session-list" aria-label="Onglets ouverts" data-en-label="Open tabs"></ul>
+          <p id="no-sessions" class="muted empty" hidden data-en="No open tabs.">Aucun onglet ouvert.</p>
+          <p id="no-matches" class="muted empty" hidden data-en="No matching tabs.">Aucun onglet trouvé.</p>
+        </section>
+
+        <section id="directory-panel" class="panel directory-panel" aria-labelledby="directory-title" hidden>
+          <div class="panel-head">
+            <h2 id="directory-title" data-en="Folders">Dossiers</h2>
+            <button id="directory-close" type="button" data-en="Back">Retour</button>
+          </div>
+          <div class="directory-controls">
+            <label class="sr-only" for="directory-path" data-en="Path">Chemin</label>
+            <input id="directory-path" type="text" spellcheck="false" autocomplete="off">
+            <button id="directory-go" type="button" data-en="Go">Aller</button>
+            <button id="directory-up" type="button" data-en="Parent folder">Parent</button>
+          </div>
+          <div id="directory-roots" class="directory-roots"></div>
+          <p id="directory-feedback" class="directory-feedback" role="status"></p>
+          <ul id="directory-entries" aria-label="Contenu du dossier" data-en-label="Folder contents"></ul>
+          <div class="directory-actions">
+            <button id="directory-more" type="button" data-en="Load more" hidden>Afficher la suite</button>
+            <button id="directory-shell" type="button" data-en="Open a Shell here">Shell ici</button>
+            <button id="directory-codex" type="button" data-en="Open Codex here">Codex ici</button>
+          </div>
+        </section>
+
+        <section class="panel conversation" aria-labelledby="reply-title">
+          <div class="panel-head"><h2 id="reply-title">Conversation</h2><div class="conversation-actions"><button id="show-chat" type="button" hidden>Echo</button><button id="read-reply" type="button" disabled data-en="Read Codex reply">Lire Codex</button></div></div>
+          <div id="transcript" class="transcript" tabindex="0" role="region" aria-label="Conversation">
+            <p id="reply-placeholder" class="muted" data-en="Start a call to talk to Echo, or select a Codex session to hear its latest reply.">Écris à Echo ou lance un appel pour commencer.</p>
+            <ol id="messages" class="messages"></ol>
+            <div id="reply" hidden></div>
+          </div>
+          <div class="send-confirmation">
+            <button id="confirm-send" class="primary" type="button" hidden data-en="Confirm">Confirmer</button>
+            <button id="cancel-send" type="button" hidden data-en="Cancel">Annuler</button>
+          </div>
+          <div class="composer">
+            <label class="sr-only" for="chat-input" data-en="Message for Echo">Message pour Echo</label>
+            <textarea id="chat-input" rows="1" maxlength="4000" placeholder="Écrire à Echo…" data-en-placeholder="Write to Echo…"></textarea>
+            <button id="record-note" class="primary icon-button" type="button" aria-label="Enregistrer un vocal" data-en-label="Record a voice note">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3m-3 0h6"/></svg>
+            </button>
+            <button id="chat-send" class="primary icon-button" type="button" aria-label="Envoyer" data-en-label="Send" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 4 18 8-18 8 3-8-3-8Zm3 8h15"/></svg>
+            </button>
+          </div>
+          <div id="note-actions" class="note-actions" hidden>
+            <p id="note-status" role="status"></p>
+            <div class="note-buttons">
+              <button id="note-cancel" type="button" data-en="Discard">Annuler</button>
+              <button id="note-finish" class="primary" type="button" data-en="Stop recording">Terminer</button>
+              <button id="note-preview" type="button" data-en="Preview" hidden>Écouter</button>
+              <button id="note-send" class="primary" type="button" data-en="Send" hidden>Envoyer</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+    </section>
+  </main>
+</body>
+</html>

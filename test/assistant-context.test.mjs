@@ -123,3 +123,23 @@ test('memory questions retrieve the requested scope and the prior turn’s refer
   assert.deepEqual(previous.memories, [rows[1]]);
   assert.deepEqual(previous.references, [{ id: 'card', title: 'Storage', text: 'Use SQLite' }]);
 });
+
+test('the same Echo knowledge is discoverable by topic from another workspace conversation', () => {
+  const personal = { id: 'personal', scope: 'personal', text: 'Prefers short replies' };
+  const pet = { id: 'cat', scope: 'project', text: 'My cat is named Pixel.' };
+  const local = { id: 'local', title: 'Local note', text: 'Local reference', keywords: '', enabled: 1 };
+  const lore = { id: 'cat-lore', title: 'Pixel', text: 'Pixel is a tabby.', keywords: 'cat, chat', enabled: 1 };
+  const unrelated = { id: 'other', title: 'Unrelated', text: 'Unrelated text', keywords: '', enabled: 1 };
+  const store = {
+    get: () => '', getMessages: () => [], card: () => undefined,
+    memories: () => [personal], cards: () => [local],
+    otherProjectMemories: () => [pet], otherProjectReferences: () => [lore, unrelated],
+  };
+  const session = { id: 'general', cwd: '/home', summary: '' };
+  const related = contextFor(store, session, 'What is my cat named?');
+  assert.ok(related.memories.some(item => item.id === pet.id));
+  assert.deepEqual(related.references.map(row => row.id), [lore.id, local.id]);
+  const unrelatedQuestion = contextFor(store, session, 'Hello, how are you?');
+  assert.ok(!unrelatedQuestion.memories.some(item => item.id === pet.id));
+  assert.deepEqual(unrelatedQuestion.references.map(row => row.id), [local.id]);
+});

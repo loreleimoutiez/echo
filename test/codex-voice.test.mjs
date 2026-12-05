@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { codexComposerReady, codexNeedsInput, createCodexVoice, lastCodexReply } from '../src/codex-voice.mjs';
+import { codexActivity, codexComposerReady, codexNeedsInput, createCodexVoice, lastCodexReply } from '../src/codex-voice.mjs';
 
 test('voice opens the matching favorite, previews a dictated message, confirms and reads from that specific tab', async () => {
   const tab = { id: '@2', pane: '%4', name: 'Codex', directory: '/work/Echo' };
@@ -89,4 +89,44 @@ test('approval remains visible when a long Codex request pushes its title out of
   const menu = '› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel';
   assert.equal(codexNeedsInput('…\n' + menu), 'approval');
   assert.equal(codexNeedsInput(menu + '\n\n› Ask Codex anything\n? for shortcuts'), undefined);
+});
+
+test('working Codex keeps the dictated message without sending it', async () => {
+  const working = '• Working (12s • esc to interrupt)\n\n› ';
+  assert.equal(codexActivity(working, 2), 'working');
+  assert.equal(codexActivity('• Working (13m 45s • esc to interrupt) · 1 background terminal running\n› ', 1), 'working');
+  assert.equal(codexActivity('• Preparing (7m 42s • esc to\n  interrupt) · /ps to view\n› ', 2), 'working');
+  assert.equal(codexActivity('The keyboard help mentions Esc to interrupt\n› ', 1), 'ready');
+  assert.equal(codexActivity('› keep this draft', 0), 'draft');
+  assert.equal(codexActivity('› ', 0, true), 'unavailable');
+  const tab = { id: '@2', pane: '%4', name: 'Docs', directory: '/work/docs' };
+  let activity = 'working';
+  const sent = [];
+  const voice = createCodexVoice({
+    tabs: () => [tab], activity: () => activity,
+    send: (_, message) => { sent.push(message); return true; },
+  });
+  const ask = text => voice.handle(text, new AbortController().signal);
+  assert.match(await ask('Codex status'), /Docs : still working/);
+  await ask('Ask Codex to check the guide');
+  assert.match(await ask('Confirm'), /kept your message/);
+  assert.deepEqual(sent, []);
+  activity = 'ready';
+  assert.match(await ask('Confirm'), /sent to Docs/);
+  assert.deepEqual(sent, ['to check the guide']);
+});
+
+test('Codex attention recognizes network, terminal and numbered question prompts', () => {
+  const cases = [
+    ['Do you want to approve network access to "example.test"?',
+      '› 1. Yes, just this once (y)\n  2. No\nPress Enter to confirm or Esc to cancel', 'approval'],
+    ['Would you like to send input to terminal 42?',
+      '› 1. Yes, proceed (y)\n  2. No\nPress Enter to confirm or Esc to cancel', 'approval'],
+    ['Question 1/2', 'Which approach?\n› 1. First option\n←/→ to navigate questions · Enter to submit answer', 'question'],
+    ['Implement this plan?', '› 1. Yes, implement this plan\n  2. No, stay in Plan mode\nPress Enter to select', 'question'],
+  ];
+  for (const [heading, controls, kind] of cases) {
+    assert.equal(codexNeedsInput(heading + '\n' + controls), kind);
+    assert.equal(codexNeedsInput(heading + '\n\n› \n? for shortcuts'), undefined);
+  }
 });

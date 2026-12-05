@@ -1,7 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { codexActivityLabel } from './codex-voice.mjs';
 import { prepareWatchSummary } from './watch-summary.mjs';
 
-export async function collectDailyRecaps(tabs, { send, read, onProgress, signal, timeout = 90000, poll = 1000 }) {
+export async function collectDailyRecaps(tabs, { send, read, activity, onProgress, signal, timeout = 90000, poll = 1000 }) {
   signal.throwIfAborted();
   const pending = new Map();
   const results = tabs.map(({ name, directory }) => ({ name, directory }));
@@ -13,7 +14,7 @@ export async function collectDailyRecaps(tabs, { send, read, onProgress, signal,
     );
     try {
       if (send(tab, request.prompt)) pending.set(index, { tab, request });
-      else results[index].status = 'Composer unavailable or contains a draft';
+      else results[index].status = activity ? codexActivityLabel[activity(tab)] : 'Composer unavailable or contains a draft';
     } catch {
       results[index].status = 'Could not reach this Codex tab';
     }
