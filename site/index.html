@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#14111d">
+  <meta name="theme-color" content="#f7f4ec">
   <meta name="description" content="A terminal workspace with an assistant that remembers your projects.">
   <title>Echo — Your terminal workspace, with Echo alongside</title>
   <link rel="icon" href="./echo.svg" type="image/svg+xml">
@@ -15,7 +15,7 @@
   <header class="site-header frame">
     <a class="brand" href="./" aria-label="Echo home"><img src="./echo.svg" width="36" height="36" alt="">Echo</a>
     <nav aria-label="Main navigation">
-      <a href="#workspace">Workspace</a><a href="#remote">On your phone</a><a href="#setup">Get started</a>
+      <a href="#workspace">Workspace</a><a href="#voice">Voice</a><a href="#remote">On your phone</a><a href="#setup">Get started</a>
       <a href="https://github.com/loreleimoutiez/echo" class="github-nav">GitHub</a>
       <span class="languages" role="group" aria-label="Language"><a href="./" lang="en" aria-current="page">EN</a><a href="./fr.html" lang="fr">FR</a></span>
     </nav>
@@ -23,25 +23,25 @@
   <main id="main">
     <section class="hero frame" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <h1 id="hero-title">Your terminal.<br><em>Echo alongside.</em></h1>
-        <p class="lead">Talk through an idea, keep track of decisions, and pick up where you left off. Your shells and native Codex sessions stay open alongside Echo.</p>
-        <div class="hero-actions"><a class="button primary" href="#setup">Install Echo</a><a class="button secondary" href="#remote">Explore Remote</a></div>
-        <p class="platform">Linux <span aria-hidden="true">·</span> Windows via WSL 2 (experimental)</p>
+        <p class="eyebrow">A terminal workspace for Linux</p>
+        <h1 id="hero-title">A terminal that<br><em>remembers.</em></h1>
+        <p class="lead">Run shells and native Codex sessions side by side. Talk with Echo, an assistant that remembers your projects and can answer in text or out loud.</p>
+        <div class="hero-actions"><a class="button primary" href="#setup">Install Echo <span aria-hidden="true">↘</span></a><a class="button secondary" href="#workspace">See how it works</a></div>
+        <p class="platform">Windows via WSL 2 · experimental</p>
       </div>
-      <figure class="terminal" aria-label="Illustrated Echo terminal workspace">
-        <div class="terminal-tabs"><strong>1:Notebook</strong><span>2:Shell</span><span class="waiting">3:Review</span></div>
+      <figure class="terminal" aria-label="Illustrated Echo workspace">
+        <div class="terminal-tabs"><strong>Codex</strong><span>Shell</span><span class="terminal-label">General</span></div>
         <div class="terminal-panes">
           <div class="terminal-work">
-            <div class="pane-title"><strong>Codex</strong><span>~/notebook</span></div>
-            <p>› Check what happens when two people edit offline.</p>
-            <p class="success">✓ Synchronization checks passed</p>
-            <p class="terminal-muted">Drafts stay on disk if the connection drops.</p>
+            <div class="pane-title"><strong>~/fieldnotes</strong></div>
+            <p>› Run the offline sync tests.</p>
+            <p class="success">✓ 18 tests passed</p>
+            <p class="terminal-muted">Offline drafts survive a restart.</p>
           </div>
           <div class="terminal-chat">
-            <div class="pane-title"><strong>Echo</strong><span>General</span></div>
-            <p><strong>You</strong><br>I’ve got twenty minutes and a coffee. Where do I start?</p>
-            <p><strong>Echo</strong><br>Let’s start with the offline drafts. We wanted to keep them local. Want me to pull up what we decided?</p>
-            <div class="voice-live"><span aria-hidden="true" class="voice-wave"><i></i><i></i><i></i><i></i><i></i></span>Playing a voice reply</div>
+            <p><strong>You</strong><br>Morning. Where did we leave things?</p>
+            <p><strong>Echo</strong><br>The drafts stay on the device now. We still need to try editing the same note on two devices. Want to start there?</p>
+            <div class="voice-live"><span aria-hidden="true" class="voice-wave"><i></i><i></i><i></i><i></i><i></i></span>Playing voice reply</div>
           </div>
         </div>
         <figcaption>Illustrated workspace</figcaption>
@@ -51,24 +51,26 @@
     <section class="workspace-band" id="workspace" aria-labelledby="workspace-title">
       <div class="frame feature-layout">
         <div class="section-intro">
-          <h2 id="workspace-title">Pick up where you left off.</h2>
-          <p>Talk to Echo in General or open a conversation for a project. Echo can remember what you decided and why, even after you close the terminal.</p>
+          <p class="eyebrow">At your desk</p>
+          <h2 id="workspace-title">From a conversation to the next step.</h2>
+          <p>Open a chat for a project. Echo keeps its context alongside General and stays visible when you switch to a shell or Codex.</p>
         </div>
         <div class="feature-list">
-          <article><h3>Keep decisions close</h3><p>Save a project brief, share a PDF or import a lorebook. Review and edit what Echo remembers.</p></article>
-          <article><h3>Daily, for the tabs you choose</h3><p>Pick one or more Codex sessions. Echo saves what changed, what’s blocked and where to resume in the current chat.</p></article>
-          <article><h3>Make a report from one source</h3><p>AWF powers Echo’s chat and runs the report in two steps. Echo extracts evidence from the selected conversation or the latest saved Codex reply, then drafts your report.</p></article>
+          <article><h3>Bring the project along</h3><p>Give Echo a brief, a PDF or a lorebook. Shape its personality and edit the decisions and preferences it keeps in local memory.</p></article>
+          <article><h3>Catch up with Daily</h3><p>Choose one or more Codex tabs from the coffee menu. Daily brings their progress, blockers and next steps into your current Echo chat, where you can discuss them together.</p></article>
+          <article><h3>Turn context into something you can use</h3><p>Review a brief before handing it to Codex, or draft a report from a selected Echo chat or the latest saved Codex reply. AWF runs Echo’s conversation workflow and handles the report’s two steps: extract evidence, then write.</p></article>
         </div>
       </div>
     </section>
 
     <section class="remote-section frame" id="remote" aria-labelledby="remote-title">
       <div class="section-intro">
-        <h2 id="remote-title">Keep going from your phone.</h2>
-        <p>Open Workspace → Echo Remote on your computer. Scan the QR code or follow the private Tailscale link, then enter the temporary access code. You can install Echo Remote from its browser options.</p>
+        <p class="eyebrow">Echo Remote</p>
+        <h2 id="remote-title">Leave your desk. Keep your workspace.</h2>
+        <p>With Echo running on your computer, use the same project chats, memories and Codex tabs from your phone. Pair through Workspace → Echo Remote using a private Tailscale link and a temporary access code.</p>
         <ul class="remote-points">
-          <li>Write to Echo, send a voice note, or start a call.</li>
-          <li>Open a Codex tab, read its request, and confirm the answer you choose. The next request appears in the same view.</li>
+          <li>Type, send a replayable voice note with a transcript, or talk in call mode.</li>
+          <li>Check which Codex tabs are busy or waiting for you. Open a request, read it, and confirm your choice from your phone.</li>
         </ul>
         <a class="text-link" href="https://github.com/loreleimoutiez/echo/blob/main/docs/guide.md#connect-from-the-echo-workspace">Pair a phone and install Remote</a>
       </div>
@@ -84,6 +86,18 @@
         </div>
         <div class="fake-input">Write to Codex…</div>
       </figure>
+    </section>
+
+    <section class="voice-band" aria-labelledby="voice-title" id="voice">
+      <div class="frame voice-layout">
+        <div>
+          <p class="eyebrow">Voice</p>
+          <h2 id="voice-title">Work out loud.</h2>
+          <p>Dictate a message, listen to Echo, or use call mode to keep talking. You can ask which Codex session needs you, then dictate a reply and confirm where it goes.</p>
+          <a class="text-link" href="https://github.com/loreleimoutiez/echo/blob/main/docs/guide.md#microphone-input-and-simulated-calls">Set up the microphone and voice</a>
+        </div>
+        <blockquote>“Which session is waiting for me?”</blockquote>
+      </div>
     </section>
 
     <section class="setup-band" id="setup" aria-labelledby="setup-title">
@@ -118,6 +132,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\windows-install.
     <section class="faq frame" id="faq" aria-labelledby="faq-title">
       <div class="section-intro"><h2 id="faq-title">Good to know.</h2></div>
       <div class="faq-list">
+        <details><summary>Why does Echo use AWF?</summary><p>AWF runs Echo’s conversation and report workflows. The guided installer checks that it is installed.</p></details>
         <details><summary>What do I need for voice?</summary><p>ElevenLabs is optional and powers TUI voice and voice notes in Remote. Remote calls can also use browser speech features. Grant microphone access when the browser asks. <a href="https://github.com/loreleimoutiez/echo/blob/main/docs/guide.md#voice-playback">Set up voice</a>.</p></details>
         <details><summary>Do I need OpenRouter?</summary><p>Echo uses your signed-in Codex CLI by default. OpenRouter gives you a choice of conversational model for Echo’s personality. Native Codex tabs still use their own settings. <a href="https://github.com/loreleimoutiez/echo/blob/main/docs/guide.md#choose-a-conversation-model">Choose a model</a>.</p></details>
         <details><summary>Can I resume an existing Codex conversation?</summary><p>Open a Shell in the original project directory, run codex resume, and choose the discussion. Echo can restore exact conversations from your last workspace when their session IDs are available.</p></details>
