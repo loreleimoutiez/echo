@@ -15,8 +15,9 @@ const [mode, directory, ...extra] = process.argv.slice(2);
 const socket = process.env.ECHO_TMUX_SOCKET;
 const dockSocket = process.env.ECHO_DOCK_SOCKET;
 const help = `Usage: echo-tui [shell|codex|assistant] [directory]
+       echo-tui configure {openrouter|voice|codex}
        echo-tui reload  (from a shell tab inside Echo)
-       echo-tui remote [port]  (from a shell tab inside Echo)
+       echo-tui remote [port | --tailscale | --revoke]  (from a shell tab inside Echo)
        echo-tui --help
 
 Echo workspace shortcuts (press Ctrl-b first)
@@ -308,13 +309,39 @@ function closeEmptyTerminalTabs() {
 try {
   if (mode === '--help' || mode === '-h') {
     console.log(help);
+  } else if (mode === 'configure' && !extra.length) {
+    const result = spawnSync('bash', [path.join(root, 'src', 'optional-setup.sh'), directory ?? ''], { stdio: 'inherit' });
+    process.exitCode = result.status ?? 1;
   } else if (mode === '_clipboard' && !directory) {
     const { copyToDesktop } = await import('./clipboard.mjs');
     process.exitCode = copyToDesktop(readFileSync(0, 'utf8')) ? 0 : 1;
+  } else if (mode === '_clipboard-paste' && /^%\d+$/.test(extra[0] ?? '') && extra.length === 1 && path.isAbsolute(directory)) {
+    const { readDesktopClipboard } = await import('./clipboard.mjs');
+    const data = readDesktopClipboard();
+    const target = extra[0];
+    const buffer = 'echo-clipboard-' + randomUUID();
+    const tmux = args => spawnSync('tmux', ['-S', directory, ...args], { input: data });
+    if (data?.length) {
+      if (tmux(['load-buffer', '-b', buffer, '-']).status !== 0
+        || tmux(['paste-buffer', '-d', '-p', '-b', buffer, '-t', target]).status !== 0) {
+        tmux(['delete-buffer', '-b', buffer]);
+        throw Error('Could not paste the desktop clipboard.');
+      }
+    } else if (data === undefined) {
+      tmux(['paste-buffer', '-p', '-t', target]);
+    }
   } else if (mode === 'remote' && !extra.length) {
     if (!socket) throw Error('Run echo-tui remote from a shell tab inside the Echo workspace.');
-    const { startRemoteListener } = await import('./remote-listener.mjs');
-    await startRemoteListener(socket, dockSocket, directory, dataDirectory, initialTheme);
+    const { forgetRemoteDevices, startRemoteListener } = await import('./remote-listener.mjs');
+    if (directory === '--revoke') {
+      const general = dockSocket ? dockConversations(args => dockCommand(dockSocket, args)).find(tab => !tab.project)?.directory
+        : process.cwd();
+      if (!general) throw Error('The General conversation is unavailable.');
+      forgetRemoteDevices(dataDirectory(general), socket);
+    } else {
+      const share = directory === '--tailscale';
+      await startRemoteListener(socket, dockSocket, share ? '4175' : directory, dataDirectory, initialTheme, share);
+    }
   } else if (mode === 'reload' && !directory) {
     if (!socket || !dockSocket) throw Error('Run echo-tui reload from a shell tab inside the Echo workspace.');
     clearEchoCopyMode(socket, dockSocket);

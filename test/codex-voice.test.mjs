@@ -122,6 +122,8 @@ test('Codex attention recognizes network, terminal and numbered question prompts
       '› 1. Yes, just this once (y)\n  2. No\nPress Enter to confirm or Esc to cancel', 'approval'],
     ['Would you like to send input to terminal 42?',
       '› 1. Yes, proceed (y)\n  2. No\nPress Enter to confirm or Esc to cancel', 'approval'],
+    ['Allow the example MCP server to run tool "remember"?',
+      '› 1. Allow — Run the tool and continue\n  2. Allow for this session\n  4. Cancel\nenter to submit | esc to cancel', 'approval'],
     ['Question 1/2', 'Which approach?\n› 1. First option\n←/→ to navigate questions · Enter to submit answer', 'question'],
     ['Implement this plan?', '› 1. Yes, implement this plan\n  2. No, stay in Plan mode\nPress Enter to select', 'question'],
   ];

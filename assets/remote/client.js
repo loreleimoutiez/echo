@@ -26,6 +26,14 @@ const chatSend = document.getElementById('chat-send');
 const transcript = document.getElementById('transcript');
 const messages = document.getElementById('messages');
 const showChat = document.getElementById('show-chat');
+const messageTarget = document.getElementById('message-target');
+const backToGeneral = document.getElementById('back-to-general');
+const targetActions = document.getElementById('target-actions');
+let activeTarget;
+let nativeView = 'overview';
+let submittedRequest;
+let refreshingRequest = false;
+const unsentMessages = new Map();
 let workspaceTabs = [];
 let chatMessages = [];
 let typing = false;
@@ -68,14 +76,52 @@ const labels = {
   unavailable: ['état non détecté', 'status unknown'],
 };
 
+const installRemote = document.getElementById('install-remote');
+const installHelp = document.getElementById('install-help');
+const reportButton = document.getElementById('project-report');
+let installOffer;
+const inStandalone = () => window.matchMedia?.('(display-mode: standalone)').matches || window.navigator?.standalone;
+if (https && !inStandalone()) installRemote.hidden = false;
+if (https && window.navigator?.serviceWorker) {
+  void window.navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  installOffer = event;
+  installRemote.hidden = false;
+});
+window.addEventListener('appinstalled', () => {
+  installOffer = undefined;
+  installRemote.hidden = true;
+  installHelp.hidden = true;
+});
+installRemote.addEventListener('click', async () => {
+  installHelp.hidden = true;
+  if (installOffer) {
+    const offer = installOffer;
+    installOffer = undefined;
+    try {
+      await offer.prompt();
+      if ((await offer.userChoice).outcome === 'accepted') installRemote.hidden = true;
+      return;
+    } catch { /* The browser may only support installing from its menu. */ }
+  }
+  installHelp.hidden = false;
+  installHelp.textContent = local(
+    'Dans le navigateur, utilise Partager → Sur l’écran d’accueil sur iPhone, ou Installer l’application dans le menu sur Android.',
+    'In your browser, use Share → Add to Home Screen on iPhone, or Install app in the menu on Android.',
+  );
+});
+
 function accessError(response, result) {
   return response.status === 401
     ? local('Vérifie le code d’accès affiché sur ton ordinateur.', result.error)
     : result.error;
 }
 
-async function deviceAccess(method, code) {
+async function deviceAccess(method, code, persist) {
   const headers = code ? { Authorization: 'Bearer ' + code } : {};
+  if (persist === false) headers['X-Echo-Session-Only'] = '1';
   const response = await fetch('/api/access', { method, headers });
   const result = await response.json();
   if (!response.ok) throw Error(accessError(response, result));
@@ -90,8 +136,8 @@ function setCallButton() {
 
 function syncComposer() {
   const text = Boolean(chatInput.value.trim());
-  chatSend.hidden = !text;
-  recordNote.hidden = text;
+  chatSend.disabled = !text || typing || Boolean(note) || (activeTarget?.kind === 'codex' && Boolean(pendingDraft));
+  recordNote.hidden = text || Boolean(note) || activeTarget?.kind === 'codex';
 }
 
 function translatePage() {
@@ -111,6 +157,7 @@ if (document.querySelectorAll) {
   language.addEventListener('change', () => {
     translatePage();
     renderTabs();
+    renderTarget();
     if (reply.hidden) renderChat();
     setCallButton();
   });
@@ -140,6 +187,10 @@ function showSignIn(message = '') {
   remembered = false;
   input.value = '';
   selectedCodex = undefined;
+  activeTarget = undefined;
+  submittedRequest = undefined;
+  unsentMessages.clear();
+  renderTarget();
   visibleSessions = [];
   workspaceTabs = [];
   document.getElementById('tab-indicator').hidden = true;
@@ -164,6 +215,13 @@ function showSignIn(message = '') {
   input.focus();
 }
 
+const startupLoading = document.getElementById('startup-loading');
+
+function setStartupLoading(active) {
+  startupLoading.hidden = !active;
+  connect.setAttribute('aria-busy', String(active));
+}
+
 async function signIn() {
   const code = input.value.trim();
   if (!code) {
@@ -174,27 +232,30 @@ async function signIn() {
   if (connect.disabled) return;
   pairingRevision++;
   connect.disabled = true;
-  signInStatus.textContent = local('Connexion…', 'Connecting…');
+  signInStatus.textContent = '';
+  setStartupLoading(true);
   try {
-    await showSessions(generation, false);
-    if (https && remember.checked) {
-      await deviceAccess('POST', code);
+    if (https) {
+      await deviceAccess('POST', code, remember.checked);
       remembered = await deviceAccess('GET');
-      if (!remembered) throw Error(local('Autorise les cookies pour mémoriser cet appareil.',
-        'Allow cookies to remember this device.'));
+      if (!remembered) throw Error(local('Autorise les cookies pour te connecter.',
+        'Allow cookies to sign in.'));
       input.value = '';
     }
+    await showSessions(generation, false);
     openWorkspace();
   } catch (error) {
     signInStatus.textContent = error.message;
   } finally {
     connect.disabled = false;
+    setStartupLoading(false);
   }
 }
 
 if (https) {
   document.getElementById('remember-option').hidden = false;
   const revision = pairingRevision;
+  setStartupLoading(true);
   void deviceAccess('GET').then(async value => {
     if (!value || revision !== pairingRevision) return;
     remembered = true;
@@ -204,7 +265,9 @@ if (https) {
     } catch (error) {
       if (revision === pairingRevision) signInStatus.textContent = error.message;
     }
-  }).catch(() => {});
+  }).catch(() => {}).finally(() => {
+    if (revision === pairingRevision) setStartupLoading(false);
+  });
 }
 
 connect.addEventListener('click', signIn);
@@ -225,6 +288,9 @@ async function api(path, message, field = 'message', background = false, clip = 
   const controller = new AbortController();
   if (!background) request = controller;
   const headers = code ? { Authorization: 'Bearer ' + code } : {};
+  if (activeTarget?.kind === 'echo' && /^\/api\/chat(?:[/?]|$)/.test(path)) {
+    headers['X-Echo-Chat-Tab'] = activeTarget.pane;
+  }
   if (selectedCodex && /^(?:\/api\/chat(?:\/text)?)(?:\?|$)/.test(path)) headers['X-Echo-Codex-Pane'] = selectedCodex;
   const options = { headers, signal: controller.signal };
   if (field === 'audio') {
@@ -297,7 +363,9 @@ async function replayNote(id, anchor) {
 }
 
 function renderChat() {
-  document.getElementById('reply-title').textContent = 'Echo';
+  clearPromptOptions();
+  document.getElementById('reply-title').textContent = activeTarget?.kind === 'echo'
+    ? 'Echo · ' + activeTarget.name : 'Echo · General';
   reply.hidden = true;
   showChat.hidden = true;
   messages.hidden = false;
@@ -327,9 +395,13 @@ function renderChat() {
   transcript.scrollTop = transcript.scrollHeight;
 }
 
-showChat.addEventListener('click', renderChat);
+showChat.addEventListener('click', () => {
+  if (activeTarget?.kind === 'codex' || activeTarget?.kind === 'shell') void openTarget().catch(reportTargetError);
+  else renderChat();
+});
 
 function showReply(text, title) {
+  clearPromptOptions();
   document.getElementById('reply-title').textContent = title;
   document.getElementById('reply-placeholder').hidden = true;
   reply.hidden = false;
@@ -426,8 +498,8 @@ async function playReply(pane, turn) {
 function selectSession(pane) {
   selectedCodex = pane;
   readSelected.disabled = !visibleSessions.some(row => row.pane === pane);
-  for (const button of sessions.querySelectorAll('button')) {
-    button.setAttribute('aria-pressed', String(button.dataset.pane === pane));
+  for (const button of sessions.querySelectorAll('button[data-pane]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.pane === (activeTarget?.pane ?? workspaceTabs.find(row => row.kind === 'echo' && row.name === 'General')?.pane)));
   }
 }
 
@@ -442,7 +514,7 @@ function setTabsView(expanded, focus = false) {
 const needsAttention = row => ['question', 'approval', 'attention'].includes(row.state);
 
 function updateTabsButton() {
-  const working = visibleSessions.filter(row => row.state === 'working').length;
+  const working = workspaceTabs.filter(row => row.state === 'working').length;
   const waiting = visibleSessions.filter(needsAttention).length;
   const expanded = workspace.classList.contains('show-tabs');
   document.getElementById('tabs-label').textContent = expanded ? local('Retour', 'Back') : local('Onglets', 'Tabs');
@@ -455,7 +527,7 @@ searchTabs.addEventListener('input', renderTabs);
 function renderTabs() {
   const tabs = workspaceTabs;
   const rows = visibleSessions;
-  const working = rows.filter(row => row.state === 'working').length;
+  const working = tabs.filter(row => row.state === 'working').length;
   const waiting = rows.filter(needsAttention).length;
   const tabIndicator = document.getElementById('tab-indicator');
   tabIndicator.hidden = !(working || waiting);
@@ -473,7 +545,7 @@ function renderTabs() {
   document.getElementById('no-matches').hidden = matching.length > 0 || !tabs.length;
   for (const row of matching) {
     const item = document.createElement('li');
-    const entry = document.createElement(row.kind === 'codex' ? 'button' : 'div');
+    const entry = document.createElement('button');
     const mark = document.createElement('span');
     mark.className = 'session-mark ' + row.kind;
     mark.setAttribute('aria-hidden', 'true');
@@ -486,32 +558,139 @@ function renderTabs() {
     name.title = row.name;
     indicator.textContent = row.kind === 'codex'
       ? 'Codex · ' + local(...(labels[row.state] ?? labels.unavailable))
-      : row.kind === 'echo' ? 'Echo' : 'Shell';
+      : row.kind === 'echo' ? 'Echo' : 'Shell' + (row.state === 'working'
+        ? local(' · commande en cours', ' · command running')
+        : row.state === 'ready' ? local(' · prêt', ' · ready') : '');
     if (needsAttention(row)) {
       entry.className = 'needs-attention';
       mark.textContent = '!';
     }
     if (row.state) indicator.className = row.state;
-    if (row.kind === 'codex') {
-      entry.type = 'button';
-      entry.dataset.pane = row.pane;
-      entry.addEventListener('click', () => {
-        selectSession(row.pane);
-        if (workspace.classList.contains('show-tabs')) {
-          setTabsView(false, true);
-        }
-      });
-    } else entry.className = 'tab-label';
+    entry.type = 'button';
+    entry.dataset.pane = row.pane;
+    entry.addEventListener('click', () => void openTarget(row).catch(reportTargetError));
     details.append(name, indicator);
     entry.append(mark, details);
     item.append(entry);
     sessions.append(item);
   }
-  selectSession(rows.some(row => row.pane === selectedCodex) ? selectedCodex
-    : rows.length === 1 ? rows[0].pane : undefined);
+  selectSession(rows.some(row => row.pane === selectedCodex) ? selectedCodex : undefined);
+  renderTarget();
   if (focusedPane) Array.from(sessions.querySelectorAll('button'))
     .find(button => button.dataset.pane === focusedPane)?.focus({ preventScroll: true });
 }
+
+function reportTargetError(error) {
+  status.textContent = error.message;
+}
+
+function currentNativeTab() {
+  return workspaceTabs.find(row => row.pane === activeTarget?.pane);
+}
+
+function showNativeOverview() {
+  const row = currentNativeTab();
+  if (!row) return showReply(local('Onglet indisponible.', 'Tab unavailable.'), activeTarget?.name);
+  const description = row.kind === 'shell'
+    ? row.state === 'working' ? local('Une commande est en cours.', 'A command is running.')
+      : local('Consulte les dernières lignes du terminal ou ouvre une conversation Echo.', 'See the terminal’s recent lines or open an Echo conversation.')
+    : local('Écris un message, puis confirme son envoi à cette session.', 'Draft a message, then confirm sending it to this session.');
+  showReply([row.directory, description].filter(Boolean).join('\n\n'), row.name);
+}
+
+async function showNativePreview(pane, turn) {
+  const result = await api('/api/workspace/' + pane.slice(1) + '/preview');
+  if (turn !== generation || activeTarget?.pane !== pane || nativeView !== 'preview') return;
+  showReply('', result.name);
+  const excerpt = document.createElement('pre');
+  excerpt.className = 'terminal-excerpt';
+  excerpt.textContent = result.text || local('Aucune ligne visible.', 'No visible lines.');
+  reply.append(excerpt);
+}
+
+async function switchNativeView(view) {
+  if (pendingDraft || !activeTarget) return;
+  stop();
+  const turn = generation;
+  const pane = activeTarget.pane;
+  nativeView = view;
+  renderTarget();
+  if (view === 'overview') return showNativeOverview();
+  if (view === 'request') return showCodexPrompt(pane, turn);
+  if (view === 'reply') return playReply(pane, turn);
+  if (view === 'preview') return showNativePreview(pane, turn);
+}
+
+function renderTarget() {
+  const codex = activeTarget?.kind === 'codex';
+  const shell = activeTarget?.kind === 'shell';
+  workspace.classList.toggle('shell-view', shell);
+  readSelected.hidden = codex || shell;
+  reportButton.hidden = codex || shell;
+  messageTarget.textContent = (codex ? 'Codex · ' : shell ? 'Shell · ' : 'Echo · ') + (activeTarget?.name ?? 'General');
+  backToGeneral.hidden = !activeTarget;
+  chatInput.placeholder = codex ? local('Préparer un message pour Codex…', 'Draft a message for Codex…')
+    : local('Écrire à Echo…', 'Write to Echo…');
+  targetActions.replaceChildren();
+  targetActions.hidden = !codex && !shell;
+  if (!codex && !shell) return;
+  const row = currentNativeTab();
+  const add = (label, action, view, unavailable = false) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.disabled = Boolean(pendingDraft) || unavailable;
+    if (view && nativeView === view) button.setAttribute('aria-current', 'true');
+    button.addEventListener('click', () => void action().catch(reportTargetError));
+    targetActions.append(button);
+  };
+  if (!row) return;
+  const view = (label, id, unavailable) => add(label, () => switchNativeView(id), id, unavailable);
+  view(codex ? local('Écrire', 'Write') : local('Détails', 'Details'), 'overview');
+  if (codex) {
+    view(local('Demandes', 'Requests'), 'request');
+    view(local('Dernière réponse', 'Last reply'), 'reply');
+    add(local('Bilan de cette réponse', 'Report on this reply'), async () => {
+      if (typing || note) return;
+      const project = workspaceTabs.find(tab => tab.kind === 'echo' && tab.directory === row.directory && tab.directory);
+      await openTarget(project);
+      prepareReport('/codex-report ' + row.pane + ' ',
+        local('Source du bilan : dernière réponse enregistrée de ' + row.name, 'Report source: latest saved reply from ' + row.name));
+    });
+  }
+  view(local('Dernières lignes', 'Recent lines'), 'preview', row.state !== 'ready');
+  if (shell) {
+    const project = workspaceTabs.find(tab => tab.kind === 'echo' && tab.directory === row.directory && tab.directory);
+    add(local('Parler à Echo', 'Talk to Echo'), () => openTarget(project));
+  }
+}
+
+async function openTarget(row) {
+  if (typing || note) {
+    status.textContent = local('Termine le message ou le vocal en cours avant de changer de fil.',
+      'Finish the current message or recording before switching threads.');
+    return;
+  }
+  unsentMessages.set(activeTarget?.pane ?? 'general', chatInput.value);
+  stop();
+  activeTarget = row?.kind === 'echo' && !row.directory ? undefined : row;
+  nativeView = row?.kind === 'codex' && needsAttention(row) ? 'request' : 'overview';
+  selectSession(row?.kind === 'codex' ? row.pane : undefined);
+  chatInput.value = unsentMessages.get(activeTarget?.pane ?? 'general') ?? '';
+  syncComposer();
+  renderTarget();
+  setTabsView(false, true);
+  chatMessages = [];
+  if (row?.kind === 'codex' || row?.kind === 'shell') {
+    showNativeOverview();
+    if (nativeView === 'request') await showCodexPrompt(row.pane, generation);
+  } else {
+    renderChat();
+    await loadHistory();
+  }
+}
+
+backToGeneral.addEventListener('click', () => void openTarget().catch(reportTargetError));
 
 async function showSessions(turn, speak = true, background = false) {
   const tabs = await api('/api/workspace', undefined, undefined, background);
@@ -520,6 +699,20 @@ async function showSessions(turn, speak = true, background = false) {
   workspaceTabs = tabs;
   const rows = visibleSessions = tabs.filter(row => row.kind === 'codex');
   if (changed || !background) renderTabs();
+  if (background && activeTarget?.kind === 'codex' && nativeView === 'request'
+      && !workspace.classList.contains('show-tabs') && !workspace.classList.contains('show-directory')) {
+    const row = currentNativeTab();
+    if (row && needsAttention(row)) await refreshNativeRequest(row.pane, turn);
+    else if (!pendingDraft) {
+      const wasSubmitted = submittedRequest?.pane === activeTarget.pane;
+      if (wasSubmitted) submittedRequest = undefined;
+      if (offeredPrompt?.pane === activeTarget.pane || (wasSubmitted && row?.state === 'ready')) {
+        showReply(row?.state === 'working'
+          ? local('Codex travaille. La prochaine demande s’affichera ici.', 'Codex is working. Its next request will appear here.')
+          : local('Aucune demande en attente.', 'No request is waiting.'), activeTarget.name);
+      }
+    }
+  }
   if (speak) announce(rows.length ? rows.map(row =>
     row.index + '. ' + row.name + ', ' + local(...(labels[row.state] ?? labels.unavailable))).join('. ')
     : local('Aucune session Codex ouverte.', 'No open Codex sessions.'), turn, 'Codex sessions');
@@ -573,6 +766,8 @@ const commandKey = text => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu
 function setDraft(draft) {
   pendingDraft = draft;
   confirmSend.hidden = cancelSend.hidden = !draft;
+  syncComposer();
+  if (activeTarget) renderTarget();
 }
 
 async function findSession(label, turn) {
@@ -587,8 +782,8 @@ function askForSession(turn) {
   announce(local('Choisis une session par son nom ou son numéro.', 'Choose a session by name or number.'), turn);
 }
 
-async function draftMessage(message, turn) {
-  const target = await findSession('', turn);
+async function draftMessage(message, turn, targetPane) {
+  const target = targetPane ? { pane: targetPane } : await findSession('', turn);
   if (turn !== generation) return;
   if (!target) return askForSession(turn);
   const draft = await api('/api/codex/' + target.pane.slice(1) + '/draft', message);
@@ -599,18 +794,149 @@ async function draftMessage(message, turn) {
     `To ${draft.name}, in ${draft.directory}. Message: ${draft.message}. Codex: ${state[1]}. Say confirm or cancel.`), turn, 'Confirm Codex action');
 }
 
-async function draftDecision(choice, turn) {
-  const target = await findSession('', turn);
+let offeredPrompt;
+
+function clearPromptOptions() {
+  offeredPrompt = undefined;
+}
+
+function renderRequestCard({ title, name, directory, request, exactText, options, selection, choose }) {
+  const card = document.createElement('article');
+  card.className = 'request-card';
+  const heading = document.createElement('h3');
+  heading.textContent = title;
+  const destination = document.createElement('p');
+  destination.className = 'request-destination';
+  destination.textContent = ['Codex', name, directory].filter(Boolean).join(' · ');
+  const body = document.createElement('pre');
+  body.className = 'request-body';
+  body.textContent = request;
+  card.append(heading, destination, body);
+  if (selection) {
+    const chosen = document.createElement('p');
+    chosen.className = 'request-selection';
+    chosen.textContent = local('Choix à confirmer', 'Choice to confirm') + ' · ' + selection;
+    card.append(chosen);
+  }
+  if (options?.length) {
+    const list = document.createElement('ol');
+    list.className = 'decision-options';
+    for (const option of options) {
+      const row = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      const number = document.createElement('span');
+      number.className = 'request-number';
+      number.textContent = option.number;
+      const label = document.createElement('span');
+      label.textContent = option.label;
+      button.append(number, label);
+      button.addEventListener('click', () => void choose(option.number).catch(reportTargetError));
+      row.append(button);
+      list.append(row);
+    }
+    card.append(list);
+  }
+  if (exactText && exactText !== request) {
+    const disclosure = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = local('Texte complet de Codex', 'Full Codex prompt');
+    const full = document.createElement('pre');
+    full.className = 'request-body';
+    full.textContent = exactText;
+    disclosure.append(summary, full);
+    card.append(disclosure);
+  }
+  reply.replaceChildren(card);
+}
+
+function requestWithoutChoices(text) {
+  const lines = text.split('\n');
+  const firstOption = lines.findIndex(line => /^\s*[›❯]?\s*1[.)]\s+/.test(line));
+  return firstOption > 0 ? lines.slice(0, firstOption).join('\n').trimEnd() : text;
+}
+
+const promptTextKey = text => String(text ?? '').split('\n').map(line => line.trimEnd()).join('\n').trim();
+
+function showNativeRequest(prompt, pane, turn, sayAloud) {
+  selectSession(pane);
+  const title = prompt.kind === 'approval' ? local('Autorisation demandée', 'Approval requested')
+    : local('Codex attend une réponse', 'Codex is waiting for an answer');
+  if (sayAloud) announce([prompt.name, prompt.directory, prompt.text].filter(Boolean).join('\n'), turn, prompt.name);
+  else showReply('', prompt.name);
+  offeredPrompt = { pane, ...prompt };
+  renderRequestCard({
+    title, name: prompt.name, directory: prompt.directory,
+    request: prompt.options?.length ? requestWithoutChoices(prompt.text) : prompt.text,
+    exactText: prompt.text, options: prompt.options,
+    choose: number => choosePromptOption(number, generation),
+  });
+}
+
+function isSubmittedRequest(pane, prompt) {
+  return submittedRequest?.pane === pane && submittedRequest.text === promptTextKey(prompt.text);
+}
+
+async function showCodexPrompt(pane, turn) {
+  const result = await api('/api/codex/' + pane.slice(1) + '/prompt');
+  if (turn !== generation) return;
+  const prompt = result.prompt;
+  if (!prompt || isSubmittedRequest(pane, prompt)) {
+    if (!prompt && submittedRequest?.pane === pane) submittedRequest = undefined;
+    const message = local('Aucune nouvelle demande pour le moment.', 'No new request yet.');
+    if (activeTarget?.pane === pane && nativeView === 'request') showReply(message, activeTarget.name);
+    else announce(message, turn);
+    return;
+  }
+  showNativeRequest(prompt, pane, turn, true);
+}
+
+async function refreshNativeRequest(pane, turn) {
+  if (refreshingRequest || pendingDraft || request || activeTarget?.pane !== pane || nativeView !== 'request') return;
+  refreshingRequest = true;
+  try {
+    const { prompt } = await api('/api/codex/' + pane.slice(1) + '/prompt', undefined, undefined, true);
+    if (turn !== generation || pendingDraft || request || activeTarget?.pane !== pane || nativeView !== 'request'
+      || workspace.classList.contains('show-tabs') || workspace.classList.contains('show-directory')) return;
+    if (!prompt) {
+      if (submittedRequest?.pane === pane) submittedRequest = undefined;
+      return;
+    }
+    if (isSubmittedRequest(pane, prompt)
+      || (offeredPrompt?.pane === pane && offeredPrompt.signature === prompt.signature
+        && promptTextKey(offeredPrompt.text) === promptTextKey(prompt.text))) return;
+    showNativeRequest(prompt, pane, turn, listening);
+  } finally {
+    refreshingRequest = false;
+  }
+}
+
+async function choosePromptOption(number, turn) {
+  const prompt = offeredPrompt;
+  if (!prompt?.options?.some(option => option.number === number)) {
+    return announce(local('Affiche d’abord la demande et ses choix.', 'Read the request and its choices first.'), turn);
+  }
+  return draftDecision(number + ':' + prompt.signature, turn, prompt.pane);
+}
+
+async function draftDecision(choice, turn, pane) {
+  const target = pane ? { pane } : await findSession('', turn);
   if (turn !== generation) return;
   if (!target) return askForSession(turn);
   const draft = await api('/api/codex/' + target.pane.slice(1) + '/decision', choice, 'choice');
   if (turn !== generation) return;
+  if (draft.changed) return showCodexPrompt(target.pane, turn);
   if (draft.unsupported) return announce(local('Cette demande doit être traitée dans Codex sur l’ordinateur.',
     'Handle this request in Codex on the computer.'), turn);
+  clearPromptOptions();
   setDraft({ ...draft, pane: target.pane });
-  const approve = choice === 'approve-once';
-  announce(local(`Pour ${draft.name}, dossier ${draft.directory}. ${draft.prompt}. Décision : ${approve ? 'autoriser une fois' : 'refuser'}. Dis confirme ou annule.`,
-    `For ${draft.name}, in ${draft.directory}. ${draft.prompt}. Decision: ${approve ? 'approve once' : 'decline'}. Say confirm or cancel.`), turn, 'Confirm Codex action');
+  const selection = draft.label ?? (choice === 'approve-once'
+    ? local('Autoriser une fois', 'Approve once') : local('Refuser', 'Decline'));
+  const title = local('Confirmer la décision', 'Confirm decision');
+  announce(local(`Pour ${draft.name}, dossier ${draft.directory}. ${draft.prompt}. Décision : ${selection}. Dis confirme ou annule.`,
+    `For ${draft.name}, in ${draft.directory}. ${draft.prompt}. Decision: ${selection}. Say confirm or cancel.`), turn, title);
+  renderRequestCard({ title, name: draft.name, directory: draft.directory,
+    request: requestWithoutChoices(draft.prompt), exactText: draft.prompt, selection });
 }
 
 async function submitDraft(turn) {
@@ -627,12 +953,24 @@ async function submitDraft(turn) {
     if (turn !== generation) return;
     if (result.sent) {
       setDraft();
-      return announce(draft.choice
+      const confirmation = draft.choice
         ? local(`Décision envoyée à ${result.name}.`, `Decision sent to ${result.name}.`)
-        : local(`Message envoyé à ${result.name}.`, `Message sent to ${result.name}.`), turn);
+        : local(`Message envoyé à ${result.name}.`, `Message sent to ${result.name}.`);
+      if (draft.choice && activeTarget?.pane === draft.pane) {
+        submittedRequest = { pane: draft.pane, text: promptTextKey(draft.prompt) };
+        nativeView = 'request';
+        renderTarget();
+        showReply(local('Décision envoyée. En attente de la suite…', 'Decision sent. Waiting for the next request…'), result.name);
+        announce(confirmation, turn);
+        // Codex can leave the old prompt on screen until it handles Enter.
+        setTimeout(() => void refreshNativeRequest(draft.pane, turn).catch(() => {}), 250);
+        return;
+      }
+      return announce(confirmation, turn);
     }
     if (result.changed) {
       setDraft();
+      if (draft.choice) return showCodexPrompt(draft.pane, turn);
       return announce(local('La session a changé. Choisis-la et dicte à nouveau.', 'The session changed. Select it and dictate again.'), turn);
     }
     const state = labels[result.state] ?? labels.unavailable;
@@ -652,7 +990,11 @@ async function submitDraft(turn) {
 }
 
 function cancelDraft(turn) {
+  const draft = pendingDraft;
   setDraft();
+  if (draft?.choice && activeTarget?.pane === draft.pane && nativeView === 'request') {
+    void showCodexPrompt(draft.pane, turn).catch(reportTargetError);
+  }
   announce(local('Envoi annulé.', 'Send cancelled.'), turn);
 }
 
@@ -830,8 +1172,7 @@ async function applyWorkspaceAction(action, reply, turn, typed) {
   if (action.kind === 'select_session') return tell(local(`Session sélectionnée : ${session.name}.`, `Selected session: ${session.name}.`));
   if (action.kind === 'read_reply') return playReply(session.pane, turn);
   if (action.kind === 'read_prompt') {
-    const result = await api('/api/codex/' + session.pane.slice(1) + '/prompt');
-    if (turn === generation) tell(result.prompt?.text ?? reply);
+    await showCodexPrompt(session.pane, turn);
   }
   if (action.kind === 'draft_message' && action.message) return draftMessage(action.message, turn);
 }
@@ -839,6 +1180,14 @@ async function applyWorkspaceAction(action, reply, turn, typed) {
 async function handle(transcript, turn) {
   const key = commandKey(transcript);
   if (/^(?:stop|end the call|raccroche|arrete)$/.test(key)) return stop();
+  if (/^(?:qui (?:m.attend|a besoin de moi|attend (?:ma reponse|une action|apres moi))|quelles sessions attendent(?: une action)?|who (?:is waiting|needs me)|which sessions need my attention)$/.test(key)) {
+    const rows = (await showSessions(turn, false)).filter(needsAttention);
+    if (turn !== generation) return;
+    if (rows.length === 1) return showCodexPrompt(rows[0].pane, turn);
+    return announce(rows.length
+      ? rows.map(row => row.name + ', ' + local(...labels[row.state])).join('. ')
+      : local('Aucune session Codex ne demande ton attention.', 'No Codex session needs your attention.'), turn);
+  }
   if (/^(?:list (?:codex )?sessions|codex status|which sessions are working|liste les sessions|etat de codex|qui travaille)$/.test(key)) {
     return showSessions(turn);
   }
@@ -861,8 +1210,27 @@ async function handle(transcript, turn) {
       ? local(`Session déjà ouverte : ${result.name}. Elle est sélectionnée.`, `Session already open: ${result.name}. It is selected.`)
       : local(`Ouverture de Codex : ${result.name}. Tu peux lui dicter une tâche.`, `Opening Codex: ${result.name}. You can dictate a task.`), turn);
   }
-  if (/^(?:approve once|autorise une fois)$/.test(key)) return draftDecision('approve-once', turn);
-  if (/^(?:decline approval|refuse l.autorisation)$/.test(key)) return draftDecision('decline', turn);
+  const menuOption = /^(?:(?:choisis|selectionne|prends|je veux|je prends|choose|select)(?: l.option| le choix| option)?|option|choix)\s+(?:numero |number )?(.+?)(?: s.il te plait| please)?$/.exec(key);
+  if (menuOption && offeredPrompt) {
+    const value = menuOption[1];
+    const number = Number(value) || sessionNumbers.map(words => words.indexOf(value)).find(index => index > 0);
+    const option = offeredPrompt.options?.find(item => item.number === number || commandKey(item.label) === value);
+    if (option) return choosePromptOption(option.number, turn);
+  }
+  const approvalChoice = /^(?:approve once|allow it this time|autorise (?:une fois|pour cette fois))$/.test(key);
+  const refusalChoice = /^(?:decline approval|deny it|refuse(?: l.autorisation)?)$/.test(key);
+  if (approvalChoice || refusalChoice) {
+    if (offeredPrompt?.kind === 'approval' && offeredPrompt.options?.length) {
+      const match = approvalChoice
+        ? /^(?:allow(?: — .+)?|approve|yes, proceed(?: \(y\))?|yes, just this once)$/i
+        : /^(?:cancel|deny|reject|decline|no)(?:\s*[,—].*)?$/i;
+      const options = offeredPrompt.options.filter(item => match.test(item.label));
+      if (options.length === 1) return choosePromptOption(options[0].number, turn);
+      return announce(local('Indique le numéro du choix que tu veux envoyer.',
+        'Say the number of the choice you want to send.'), turn);
+    }
+    return draftDecision(approvalChoice ? 'approve-once' : 'decline', turn);
+  }
   const action = /^(select session|use session|choisis la session|selectionne la session|read (?:codex|session)|lis (?:la )?session|read the prompt (?:from|in)|lis la demande de(?: la session)?)\s+(.+)$/.exec(key);
   if (action) {
     const target = await findSession(action[2], turn);
@@ -872,16 +1240,15 @@ async function handle(transcript, turn) {
       return announce(local(`Session Codex sélectionnée : ${target.name}.`, `Selected Codex session: ${target.name}.`), turn);
     }
     if (/^(?:read the prompt|lis la demande)/.test(action[1])) {
-      const result = await api('/api/codex/' + target.pane.slice(1) + '/prompt');
-      if (turn !== generation) return;
-      if (result.prompt) selectSession(target.pane);
-      return announce(result.prompt ? target.name + '. ' + result.prompt.text
-        : local('Cette session n’attend aucune action.', 'That session is not waiting for input.'), turn, target.name);
+      return showCodexPrompt(target.pane, turn);
     }
     return playReply(target.pane, turn);
   }
   const dictate = /^(?:ask codex|tell codex|demande a codex|dis a codex|dicte a codex)\s*[:,]?\s+/.exec(key);
   if (dictate) return draftMessage(transcript.trim().slice(dictate[0].length).trim(), turn);
+  if (activeTarget?.kind === 'codex') return draftMessage(transcript.trim(), turn, activeTarget.pane);
+  if (activeTarget?.kind === 'shell') return announce(local('Ouvre Parler à Echo depuis cet onglet.',
+    'Choose Talk to Echo from this tab.'), turn);
   return chat(transcript.trim(), turn);
 }
 
@@ -894,7 +1261,6 @@ async function refreshAppearance() {
   currentTheme = name;
   const version = Date.now();
   document.getElementById('echo-theme').href = '/theme.css?v=' + version;
-  for (const cup of document.querySelectorAll('.brand img')) cup.src = '/cup.svg?v=' + version;
 }
 
 
@@ -908,6 +1274,7 @@ function clearNote() {
   }
   noteActions.hidden = true;
   recordNote.disabled = !canRecord;
+  syncComposer();
 }
 
 async function startNote() {
@@ -917,6 +1284,7 @@ async function startNote() {
   note = pending;
   recordNote.disabled = true;
   noteActions.hidden = false;
+  syncComposer();
   noteFinish.hidden = notePreview.hidden = noteSend.hidden = true;
   noteStatus.textContent = local('Ouverture du micro…', 'Opening microphone…');
   try {
@@ -1002,7 +1370,7 @@ workspace.addEventListener('keydown', event => {
 
 async function sendText() {
   const message = chatInput.value.trim();
-  if (!message || typing || request || note) return;
+  if (!message || typing || request || note || activeTarget?.kind === 'shell' || (activeTarget?.kind === 'codex' && pendingDraft)) return;
   stop();
   const turn = generation;
   typing = true;
@@ -1010,16 +1378,47 @@ async function sendText() {
   chatInput.value = '';
   syncComposer();
   try {
-    await chat(message, turn, true);
+    if (activeTarget?.kind === 'codex') await draftMessage(message, turn, activeTarget.pane);
+    else await chat(message, turn, true);
   } catch (error) {
     if (!chatInput.value) chatInput.value = message;
     syncComposer();
     if (turn === generation) status.textContent = error.message;
   } finally {
     typing = false;
-    chatSend.disabled = false;
+    syncComposer();
   }
 }
+const visualViewport = window.visualViewport;
+if (visualViewport) {
+  const updateViewport = () => {
+    workspace.style.setProperty('--remote-viewport-height',
+      visualViewport.scale === 1 ? Math.floor(visualViewport.height) + 'px' : '');
+  };
+  visualViewport.addEventListener('resize', updateViewport);
+  window.addEventListener('resize', updateViewport);
+  updateViewport();
+}
+function prepareReport(command, source) {
+  if (chatInput.value.trim()) {
+    status.textContent = local('Envoie ou efface ton brouillon avant de préparer un bilan.',
+      'Send or clear your draft before preparing a report.');
+    return;
+  }
+  document.getElementById('remote-options').open = false;
+  setTabsView(false);
+  closeDirectory();
+  chatInput.value = command;
+  status.textContent = source;
+  syncComposer();
+  chatInput.focus();
+}
+
+reportButton.addEventListener('click', () => {
+  if (activeTarget?.kind === 'codex' || activeTarget?.kind === 'shell') return;
+  prepareReport('/project-report ', local('Source du bilan : messages récents de ce fil Echo.',
+    'Report source: recent messages in this Echo thread.'));
+});
 chatInput.addEventListener('input', syncComposer);
 chatSend.addEventListener('click', sendText);
 chatInput.addEventListener('keydown', event => {

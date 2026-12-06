@@ -8,8 +8,8 @@ export async function collectDailyRecaps(tabs, { send, read, activity, onProgres
   const results = tabs.map(({ name, directory }) => ({ name, directory }));
   tabs.forEach((tab, index) => {
     const request = prepareWatchSummary(
-      'Give a short end-of-day recap of the work in this conversation. Cover what we did today, unresolved blockers, '
-      + 'and the first practical steps for tomorrow. Use at most 120 words and the language of this conversation. '
+      'Give a short Daily handover for this conversation. Cover the last work session, unresolved blockers, '
+      + 'and the first practical steps when we resume. Use at most 120 words and the language of this conversation. '
       + 'Base the recap only on this conversation. Do not run tools, change files, or include credentials.',
     );
     try {

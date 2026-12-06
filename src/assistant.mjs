@@ -20,7 +20,7 @@ import { systemDetails, systemInfo, systemSummary } from './system-info.mjs';
 import { chatTabStatusCommands, needsNativeContrast, resolveTheme, savedTheme, themes, tmuxThemeCommands } from './theme.mjs';
 import { clearEchoCopyMode, confirmConversationReset, maxVoiceVolume, parseVoiceVolume, resetPhrase, resetWarning, resetInstruction, tmuxArgument, workspaceDirectory, workspaceTabArgs } from './workspace-controls.mjs';
 import { codexActivityLabel, readCodexActivity, readCodexPrompt, sendToCodex, codexNeedsInput, createCodexVoice, lastCodexCompletion, lastCodexReply } from './codex-voice.mjs';
-import { codexProcess, savedTabArgs } from './workspace-restore.mjs';
+import { codexProcess, codexSessionRollouts, savedTabArgs } from './workspace-restore.mjs';
 import { prepareWatchSummary, readWatchSummary } from './watch-summary.mjs';
 import { copyToDesktop } from './clipboard.mjs';
 import { Audio } from './audio.mjs';
@@ -33,9 +33,16 @@ const execute = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
 const controls = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 const printPlain = (text = '') => console.log(String(text).replace(controls, ''));
+const firstConversationHelp = [
+  'Start with “Hi Echo, can you hear me?” and press Enter.',
+  'Echo uses Codex by default. If Codex needs a sign-in, choose Workspace → Shell and run codex login.',
+  'When you want more, run echo-tui configure voice or echo-tui configure openrouter in a Shell. Choose Workspace → Echo Remote to pair your phone.',
+].join('\n\n');
+
 const commands = `/help                  Show chat and workspace shortcuts
-/morning-recap         Ask the active Codex tab for a morning handover
-/last-recap            Read the last end-of-day recap for this chat
+/setup                 Show the first conversation guide
+/daily                 Choose which Codex tabs to include in Daily
+/last-recap            Read the last Daily saved in this chat
 /history               Show recent messages for this project
 /clear                 Clear the visible chat while keeping its history
 /reload                Reload Echo and keep Shell and Codex tabs open
@@ -73,7 +80,7 @@ ${handoffHelp}
 F7                     Play, pause, or resume voice
 F8                     Stop voice playback
 F9 / F10               Previous / next Echo conversation
-F11                    Request a morning recap in the active Codex tab
+F11                    Choose Codex tabs for Daily
 /voice                 Toggle automatic voice playback
 /voice-playback        Toggle all Echo voice playback
 /codex-chime           Toggle the Codex completion chime
@@ -85,6 +92,9 @@ F11                    Request a morning recap in the active Codex tab
 /system                Show disk, memory, and available temperatures
 /theme [name]          View or select a color theme
 /workspace             Open the workspace launcher (F5)
+/project-report [focus] Draft a project status report in two AWF steps
+/next-steps [focus]      Prepare a handover from this conversation
+/codex-report <tab> [focus] Draft from one Codex tab’s latest saved reply
 
 Ctrl-b t opens a shell, Ctrl-b Shift-c opens Codex, Ctrl-b e opens Echo,
 and Ctrl-b w lists tabs. Use a shell to open tabs in other directories.`;
@@ -106,6 +116,37 @@ function findCodex() {
 }
 
 const workflowPath = path.join(root, 'workflows/assistant.yaml');
+const reportWorkflow = path.join(root, 'workflows/project-report.yaml');
+const reportRequest = /^\/(project-report|next-steps|codex-report)(?:\s|$)/i;
+
+function projectReportContext(store, session, line, readCodex) {
+  const match = reportRequest.exec(line);
+  const input = line.slice(match[0].length).trim();
+  const mode = match[1].toLowerCase();
+  let focus = input;
+  let source;
+  let history;
+  if (mode === 'codex-report') {
+    const [, tab, topic = ''] = /^(%?\d+)(?:\s+([\s\S]+))?$/.exec(input) ?? [];
+    if (!tab) throw Error('Use /codex-report <tab number> [focus].');
+    const saved = readCodex?.(tab);
+    if (!saved?.reply) throw Error('This Codex tab has no saved final reply available for a report.');
+    source = { kind: 'codex-reply', coverage: 'latest saved final reply', name: saved.name, directory: saved.directory };
+    history = [{ role: 'assistant', text: saved.reply.slice(0, 12000).toWellFormed() }];
+    focus = topic;
+  } else {
+    source = { kind: 'echo-conversation', coverage: 'recent completed messages', name: session.title || 'Echo', directory: session.cwd };
+    history = store.getMessages(session.id).filter(row => row.status === 'completed').slice(-14)
+      .map(({ role, text }) => ({ role, text: text.slice(0, 2200).toWellFormed() }));
+    if (!history.length) throw Error('This Echo conversation has no messages yet. Send a message here first.');
+  }
+  return {
+    project: source.directory, source, history, memories: [], references: [], workspaceAccess: false,
+    message: (mode === 'next-steps' ? 'Prepare a handover from this excerpt.' : 'Summarize this excerpt.')
+      + (focus ? '\nFocus: ' + focus : ''),
+  };
+}
+
 
 function compatibleOptions(provider, key) {
   if (provider === 'codex') return;
@@ -186,7 +227,7 @@ function compatibleReply(step) {
   }
 }
 
-async function ask(request, cwd, signal, compatible, key) {
+async function ask(request, cwd, signal, compatible, key, sourceWorkflow = workflowPath) {
   const executable = compatible ? undefined : findCodex();
   const storage = mkdtempSync(path.join(tmpdir(), 'echo-awf-'));
   const env = { ...process.env, AWF_AUDIT_LOG: 'off' };
@@ -194,15 +235,15 @@ async function ask(request, cwd, signal, compatible, key) {
   delete env.ECHO_CHAT_API_KEY;
   delete env.ECHO_OPENROUTER_MANAGEMENT_KEY;
   try {
-    let workflow = workflowPath;
+    let workflow = sourceWorkflow;
     let args = [];
     if (compatible) {
       workflow = path.join(storage, 'assistant.yaml');
-      const template = readFileSync(workflowPath, 'utf8');
+      const template = readFileSync(sourceWorkflow, 'utf8');
       // JSON flow mappings are valid YAML and quote both option values.
-      const generated = template.replace(/^    provider: codex$/m, () =>
+      const generated = template.replace(/^    provider: codex$/gm, () =>
         '    provider: openai_compatible\n    options: ' + JSON.stringify(compatible))
-        .replace(/^    output_format: json$/m, '    output_format: text');
+        .replace(/^    output_format: json$/gm, '    output_format: text');
       if (generated === template) throw Error('The Echo workflow is missing its provider declaration.');
       writeFileSync(workflow, generated, { mode: 0o600 });
       env.OPENAI_API_KEY = key;
@@ -241,7 +282,7 @@ async function ask(request, cwd, signal, compatible, key) {
     if (typeof response?.reply !== 'string' || !response.reply.trim()) {
       throw Error('AWF returned no usable Echo reply.');
     }
-    return response;
+    return sourceWorkflow === reportWorkflow ? { reply: response.reply } : response;
   } finally {
     rmSync(storage, { recursive: true, force: true });
   }
@@ -310,38 +351,38 @@ function saveConversationTurn({ store, cwd, id, generation, line, file, voiceNot
   return { savedCount, updatedCount, state, userId, source };
 }
 
-export function remoteConversationHistory(cwd) {
+export function remoteConversationHistory(cwd, projectInGeneralDirectory = false) {
   loadChatEnvironment();
   const directory = path.resolve(cwd, process.env.ECHO_DATA_DIR || path.join(root, '.data'));
   if (!existsSync(path.join(directory, 'echo.sqlite'))) return [];
   const store = new Store(directory);
   try {
-    return store.recentMessages(workspaceConversationId(cwd), 30)
+    return store.recentMessages(workspaceConversationId(cwd, projectInGeneralDirectory), 30)
       .map(({ role, text, audioId }) => ({ role, text, ...(audioId ? { audioId } : {}) }));
   } finally {
     store.close();
   }
 }
 
-export function remoteConversationAudio(cwd, id) {
+export function remoteConversationAudio(cwd, id, projectInGeneralDirectory = false) {
   loadChatEnvironment();
   const directory = path.resolve(cwd, process.env.ECHO_DATA_DIR || path.join(root, '.data'));
   if (!existsSync(path.join(directory, 'echo.sqlite'))) return;
   const store = new Store(directory);
   try {
-    return store.messageAudio(workspaceConversationId(cwd), id);
+    return store.messageAudio(workspaceConversationId(cwd, projectInGeneralDirectory), id);
   } finally {
     store.close();
   }
 }
 
-export async function remoteConversation(cwd, line, signal, playVoice = true, voiceNote, navigation) {
+export async function remoteConversation(cwd, line, signal, playVoice = true, voiceNote, navigation, projectInGeneralDirectory = false) {
   loadChatEnvironment();
   const provider = process.env.ECHO_CHAT_PROVIDER ?? 'codex';
   const key = process.env.ECHO_CHAT_API_KEY?.trim() ?? '';
   const store = new Store(path.resolve(cwd, process.env.ECHO_DATA_DIR || path.join(root, '.data')));
   try {
-    const id = workspaceConversationId(cwd);
+    const id = workspaceConversationId(cwd, projectInGeneralDirectory);
     const generation = store.conversationGeneration();
     const session = store.session(id, 'Echo', cwd);
     const audio = new Audio(store, { english: true });
@@ -351,9 +392,10 @@ export async function remoteConversation(cwd, line, signal, playVoice = true, vo
       if (line.length > 16000) throw Error('The transcript is too long.');
     }
     const compatible = compatibleOptions(provider, key);
-    const context = contextFor(store, session, line);
+    const report = reportRequest.test(line);
+    const context = report ? projectReportContext(store, session, line, navigation?.reportCodex) : contextFor(store, session, line);
     context.workspaceAccess = false;
-    if (navigation) {
+    if (navigation && !report) {
       context.remoteWorkspace = {
         directory: navigation.directory,
         selected: navigation.tabs.find(tab => tab.pane === navigation.selectedPane)?.name,
@@ -361,7 +403,8 @@ export async function remoteConversation(cwd, line, signal, playVoice = true, vo
       };
     }
     const request = serializeContext(context);
-    const response = await ask(request, cwd, signal, compatible, key);
+    const response = await ask(request, cwd, signal, compatible, key, report ? reportWorkflow : workflowPath);
+    if (report) response.reply = `Source · ${context.source.kind === 'codex-reply' ? 'Codex · ' : ''}${context.source.name} · ${context.project}\n\n${response.reply}`;
     signal.throwIfAborted();
     const action = response.remoteAction;
     if (navigation && workspaceActions.has(action?.kind)) {
@@ -509,21 +552,6 @@ export async function chat({ welcome = false, project = false } = {}) {
 
   let chatTabs = [];
 
-  function morningRecap(target, report = target ? message => tmux(['display-message', message]) : print) {
-    try {
-      const tab = workspaceTabs().find(tab => tab.active && tab.codex);
-      if (!tab || (target && tab.id !== target)) return report('Select an open Codex tab to ask for a morning recap.');
-      const message = 'Give me a short morning handover in the language of this conversation. '
-        + 'Summarize what we did yesterday or in the last work session, list any open blockers, '
-        + 'and suggest the first practical step for today. Base this only on this conversation. '
-        + 'Do not run tools, change files, or include credentials.';
-      if (!sendCodexMessage(tab, message)) return report(`${tab.name} is ${codexActivityLabel[codexState(tab)]}. Try again when its composer is ready.`);
-      report(`Morning recap requested in ${tab.name}. Codex will reply in that tab.`);
-    } catch (error) {
-      report(error.message);
-    }
-  }
-
   let unreadCodex = new Set();
   const codexCompletions = new Map();
 
@@ -601,9 +629,9 @@ export async function chat({ welcome = false, project = false } = {}) {
         return [...used.memories.map(item => item.text ?? item.scope),
           ...used.references.map(item => item.title)].join('\n') || 'No context recorded for the last reply.';
       }
-      if (/^(?:end.of.day recap|bilan de fin de journee)$/.test(key)) {
+      if (/^(?:daily|codex daily|bilan codex)$/.test(key)) {
         if (!process.env.ECHO_TMUX_SOCKET) throw Error('Open the Echo workspace first.');
-        return dailyRecap(signal, () => {});
+        return dailyRecap(signal);
       }
       if (/^(?:read (?:your|echo.s) (?:last|latest) reply|relis ta derniere reponse)$/.test(key)) {
         return lastReply || 'There is no reply to read.';
@@ -869,6 +897,17 @@ export async function chat({ welcome = false, project = false } = {}) {
       tmux([action === 'switch' ? 'select-window' : 'kill-window', '-t', id]);
     },
     launch: (mode, directory) => {
+      if (mode === 'remote-revoke') {
+        const result = spawnSync('echo-tui', ['remote', '--revoke'], { encoding: 'utf8' });
+        if (result.status !== 0) throw Error(result.stderr?.trim() || 'Unable to revoke Echo Remote access.');
+        return;
+      }
+      if (mode === 'remote') {
+        const existing = workspaceTabs().find(tab => tab.remoteSetup);
+        if (existing) return tmux(['select-window', '-t', existing.id]);
+        return tmux(['new-window', '-a', '-t', 'echo:{end}', '-n', 'Echo Remote',
+          'echo-tui remote --tailscale || { printf "\nPress Enter to close. "; read -r ignored; }']);
+      }
       if (mode === 'assistant' && inDock) {
         openDockConversation(dockRun, directory, cwd);
         syncDockSize();
@@ -883,7 +922,6 @@ export async function chat({ welcome = false, project = false } = {}) {
         print(error.message);
       }
     },
-    morningRecap: inDock ? morningRecap : undefined,
     reset,
     theme: () => palette,
     workspaceBackground: Boolean(process.env.ECHO_TMUX_SOCKET && process.env.TMUX_PANE),
@@ -1045,7 +1083,7 @@ export async function chat({ welcome = false, project = false } = {}) {
       const codex = native.detected || command === 'codex' || /^(?:env -u ECHO_CHAT_API_KEY )?(?:[^ ]*\/)?codex(?: |$)/.test(start);
       if (!tabs.has(id) || codex || (tabs.get(id).mirror && !mirror)) {
         tabs.set(id, { id, index, active: active === '1', pane, name, nativeContrast, directory: directory.join('\t'),
-          codex, mirror, protected: mirror && !start.includes('ECHO_DOCK_VIEW=1'), echo: start.includes('echo-tui _chat'),
+          codex, mirror, remoteSetup: start.includes('echo-tui remote --tailscale'), protected: mirror && !start.includes('ECHO_DOCK_VIEW=1'), echo: start.includes('echo-tui _chat'),
           rollout: native.rollout, session: native.id || start.match(/\bcodex resume ([a-f0-9-]{36})(?: |$)/i)?.[1] });
       }
     }
@@ -1150,36 +1188,28 @@ export async function chat({ welcome = false, project = false } = {}) {
     } catch { /* Panes may close between listing and capture. */ }
   }
 
-  async function dailyRecap(signal, onProgress) {
+  async function dailyRecap(signal, onProgress = () => {}, panes) {
     const started = generation;
     const tabs = workspaceTabs().filter(tab => tab.codex);
-    if (!tabs.length) throw Error('Open at least one Codex tab to collect a recap.');
+    const fallback = tabs.find(tab => tab.active) ?? (tabs.length === 1 ? tabs[0] : undefined);
+    const targets = panes ? tabs.filter(tab => panes.includes(tab.pane)) : fallback ? [fallback] : [];
+    if (!targets.length || (panes && targets.length !== new Set(panes).size)) {
+      throw Error('Open Daily and select the Codex tabs you want to include.');
+    }
     const date = new Intl.DateTimeFormat('en-CA', { dateStyle: 'long' }).format(new Date());
-    const results = await collectDailyRecaps(tabs, {
-      signal, onProgress,
-      activity: codexState,
-    send: sendCodexMessage,
+    const results = await collectDailyRecaps(targets, {
+      signal, onProgress, activity: codexState, send: sendCodexMessage,
       read: (tab, request) => readWatchSummary(tmux(['capture-pane', '-p', '-J', '-t', tab.pane, '-S', '-180']), request),
     });
-    const collected = results.filter(result => result.summary);
-    const skipped = results.filter(result => !result.summary).map(result => `${result.name}: ${result.status}`);
-    if (!collected.length) throw Error('No Codex recap was received.\n\n' + skipped.join('\n'));
-    const sources = collected.map(({ name, directory, summary }) => `${name} · ${directory}\n${summary}`).join('\n\n');
-    let overview;
-    try {
-      onProgress(0, tabs.length);
-      const compatible = compatibleOptions(provider, key);
-      const context = contextFor(store, store.getSession(id), 'Write the end-of-day recap.', sources.slice(0, 30000).toWellFormed());
-      context.mode = 'daily-recap';
-      context.workspaceAccess = false;
-      const synthesisSignal = AbortSignal.any([signal, AbortSignal.timeout(25000)]);
-      overview = (await ask(serializeContext(context), cwd, synthesisSignal, compatible, key)).reply;
-    } catch {
-      // Keep the Codex recaps available even when the conversation provider fails.
-    }
+    const updates = results.filter(result => result.summary);
+    const unavailable = results.filter(result => !result.summary).map(result => `${result.name} · ${result.status}`);
+    if (!updates.length) throw Error('No Daily was received.\n' + unavailable.join('\n'));
     signal.throwIfAborted();
-    const text = [`End-of-day recap · ${date}`, overview, sources, skipped.length ? 'Unavailable\n' + skipped.join('\n') : '']
-      .filter(Boolean).join('\n\n');
+    const text = [
+      `Daily · ${date}`,
+      ...updates.map(item => `${item.name} · ${item.directory}\n${item.summary}`),
+      unavailable.length ? 'Unavailable\n' + unavailable.join('\n') : '',
+    ].filter(Boolean).join('\n\n');
     store.transaction(() => {
       if (store.conversationGeneration() !== started) throw Error('Echo conversations were reset.');
       store.message(id, 'assistant', text);
@@ -1351,6 +1381,9 @@ export async function chat({ welcome = false, project = false } = {}) {
     }
     if (await handoff(name, value)) return true;
     switch (name) {
+      case 'setup':
+        output(firstConversationHelp);
+        break;
       case 'settings': output('Open fullscreen Echo to use the Settings panel.'); break;
       case 'workspace': output('Open fullscreen Echo to use the workspace menu.'); break;
       case 'help': if (ui) ui.help(); else output(commands); break;
@@ -1380,7 +1413,11 @@ export async function chat({ welcome = false, project = false } = {}) {
         if (ui) ui.clearDisplay();
         else if (process.stdout.isTTY) process.stdout.write('\x1b[2J\x1b[H');
         break;
-      case 'morning-recap': morningRecap(undefined, output); break;
+      case 'daily':
+      case 'morning-recap':
+        if (ui) ui.openWorkspaceTool('recap');
+        else output('Open Echo Workspace to choose a Codex tab for Daily.');
+        break;
       case 'last-recap':
         output(store.get(`lastDailyRecap:${id}`) || 'There is no saved recap for this chat.');
         break;
@@ -1503,17 +1540,25 @@ export async function chat({ welcome = false, project = false } = {}) {
     if (line.length > 16000) throw Error('Messages may contain up to 16,000 characters.');
     const session = store.getSession(id);
     const compatible = compatibleOptions(provider, key);
-    const context = contextFor(store, session, line, attached?.text);
+    const report = reportRequest.test(line);
+    const context = report ? projectReportContext(store, session, line, target => {
+      const tab = workspaceTabs().find(item => item.codex && (item.index === target || item.pane === target));
+      if (!tab) return;
+      const reply = lastCodexReply(tab.rollout) ?? codexSessionRollouts(tab.session).map(lastCodexReply).find(Boolean);
+      return { name: tab.name, directory: tab.directory, reply };
+    })
+      : contextFor(store, session, line, attached?.text);
     if (file) {
       const excerpt = ({ pages, ...metadata }) => metadata;
       context.document = Array.isArray(file) ? file.map(excerpt) : excerpt(file);
     }
     if (compatible) context.workspaceAccess = false;
     const request = serializeContext(context);
-    const response = await ask(request, cwd, signal, compatible, key);
+    const response = await ask(request, cwd, signal, compatible, key, report ? reportWorkflow : workflowPath);
+    if (report) response.reply = `Source · ${context.source.kind === 'codex-reply' ? 'Codex · ' : ''}${context.source.name} · ${context.project}\n\n${response.reply}`;
     signal.throwIfAborted();
-    if (capture === attached) capture = undefined;
-    if (document === file) document = undefined;
+    if (!report && capture === attached) capture = undefined;
+    if (!report && document === file) document = undefined;
     const { savedCount, updatedCount, state } = saveConversationTurn({
       store, cwd, id, generation: started, line, file, session, context, request, response,
     });
@@ -1533,7 +1578,7 @@ export async function chat({ welcome = false, project = false } = {}) {
   async function submitWithRecovery(entry, signal, retry = false) {
     const previous = failedTurn;
     const started = generation;
-    const queued = retry ? previous : { ...entry, attached: capture, file: document };
+    const queued = retry ? previous : { ...entry, ...(!reportRequest.test(entry.text) ? { attached: capture, file: document } : {}) };
     if (!queued) throw Error('There is no failed message to retry.');
     failedTurn = undefined;
     ui?.recoverTurn(undefined);
@@ -1618,14 +1663,6 @@ export async function chat({ welcome = false, project = false } = {}) {
         }
       } catch { /* The tab or workspace may have closed. */ }
     }, 750).unref();
-  const morningPoll = sharedDock && setInterval(() => {
-    try {
-      const request = tmux(['show-options', '-qv', '-t', 'echo', '@echo_morning_request']).trim();
-      if (!/^@\d+$/.test(request)) return;
-      tmux(['set-option', '-u', '-t', 'echo', '@echo_morning_request']);
-      morningRecap(request);
-    } catch { /* The workspace may be closing. */ }
-  }, 400).unref();
   if (sharedDock) refreshCodexAttention();
   const attentionPoll = sharedDock && setInterval(refreshCodexAttention, 1500).unref();
   const overviewPoll = ui && setInterval(() => {
@@ -1639,6 +1676,10 @@ export async function chat({ welcome = false, project = false } = {}) {
     }
     ui.refreshOverview();
   }, 15000);
+  if (welcome && !messages.length && store.get('firstConversationGuide') !== 'shown') {
+    print(firstConversationHelp);
+    store.set('firstConversationGuide', 'shown');
+  }
   prompt();
   if (ui && welcome && audio.voiceEnabled && process.env.ECHO_VOICE_AUTOSTART === '1') {
     voice.call(false);
@@ -1677,7 +1718,7 @@ export async function chat({ welcome = false, project = false } = {}) {
           confirmingReset = true;
         } else if (files.length) {
           await attachPDF(files);
-        } else if (!retry && !raw.hasTranscript && !line.includes('\n') && line.startsWith('/')) {
+        } else if (!retry && !raw.hasTranscript && !line.includes('\n') && line.startsWith('/') && !reportRequest.test(line)) {
           if (!await command(line)) break;
         } else if (line || retry) {
           turn = new AbortController();
@@ -1701,7 +1742,6 @@ export async function chat({ welcome = false, project = false } = {}) {
     clearInterval(chatTabsPoll);
     clearInterval(overviewPoll);
     clearInterval(attentionPoll);
-    clearInterval(morningPoll);
     discord?.close();
     if (!ui) input.off('close', shutdown);
     input.close();

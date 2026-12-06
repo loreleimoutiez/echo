@@ -160,7 +160,7 @@ const settingsMenus = {
   ],
 };
 
-export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shutdown, requestClose, voice, copyText, playbackState, canPlay, voiceButton, dailyRecap, documentLabel, launch, chatTabs, selectChat, morningRecap, workspaceTabs, tabAction, favoritePaths, toggleFavorite, favoriteSessions, workspacePresets, saveWorkspacePreset, removeWorkspacePreset, saveSessionFavorite, removeSessionFavorite, openSessionFavorite, reset, settings, overview, theme, workspaceBackground, memories, contextUsed, watchTabs, watchPreview, watchPrepare, watchPaste, watchSummary, watchHasRequest, watchAttach, watchPending, watchClear, welcomeGenerate }) {
+export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shutdown, requestClose, voice, copyText, playbackState, canPlay, voiceButton, dailyRecap, documentLabel, launch, chatTabs, selectChat, workspaceTabs, tabAction, favoritePaths, toggleFavorite, favoriteSessions, workspacePresets, saveWorkspacePreset, removeWorkspacePreset, saveSessionFavorite, removeSessionFavorite, openSessionFavorite, reset, settings, overview, theme, workspaceBackground, memories, contextUsed, watchTabs, watchPreview, watchPrepare, watchPaste, watchSummary, watchHasRequest, watchAttach, watchPending, watchClear, welcomeGenerate }) {
   const input = process.stdin;
   const previousListeners = new Set(input.listeners('data'));
   const screen = blessed.screen({ input, fullUnicode: true, resizeTimeout: 0 });
@@ -253,7 +253,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       commands,
       '',
       'Ctrl-b then o changes focus · < or > opens tab actions',
-      'Ctrl-b then Shift-R opens Watch and End-of-day recap',
+      'Ctrl-b then Shift-R opens Daily',
       'Work tab details: K Close · P Save favorite · W Watch',
       'Memory review: A Approve · E Edit · R Reject or remove',
       'Watch preview: Enter attaches · E edits · Esc goes back',
@@ -279,11 +279,13 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   });
   const actions = [
     ['New Echo tab', 'assistant'], ['Shell', 'shell'], ['Favorites', 'session-favorites'],
-    ['System', 'system'],
+    ['System', 'system'], ['Echo Remote', 'remote'], ['Revoke Remote access', 'remote-revoke'],
+    ['Project report', 'project-report'], ['Watch', 'watch'],
   ];
   let dialog;
   let recapController;
   let watchItems;
+  const dailySelection = new Set();
   let watchTab;
   let watchPreviewTitle;
   let watchTimer;
@@ -424,6 +426,15 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       ...(favoriteParent === 'Saved sessions' ? [['Remove saved session', 'remove-favorite']] : []),
     ];
     if (settingsMenu === 'Watch') return watchItems;
+    if (settingsMenu === 'Daily') {
+      if (!watchItems.some(([, action]) => action)) return watchItems;
+      return [
+        [`Run Daily · ${dailySelection.size} selected`, 'daily-run'],
+        ...watchItems.map(([label, action, , tab]) => [
+          (dailySelection.has(tab.pane) ? '✓ ' : '□ ') + label, action, undefined, tab,
+        ]),
+      ];
+    }
     if (settingsMenu === 'Watch tab') return [
       ['Ask Codex for a summary', 'watch-prepare'],
       ...(watchHasRequest(watchTab.pane) ? [['Check for summary', 'watch-summary']] : []),
@@ -515,6 +526,10 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
         assistant: 'Open a dedicated Echo conversation in a folder, as a tab in the Echo panel. The desktop shortcut opens or returns to the workspace itself.',
         shell: 'Open a shell in a folder.',
         system: 'See disk space, memory, and temperatures.',
+        remote: 'Open the private Tailscale connection and show the phone sign-in details.',
+        'project-report': 'Draft a private report from the recent messages in this Echo conversation.',
+        watch: 'Share context from a Codex tab with Echo.',
+        'remote-revoke': 'Sign out all paired Echo Remote devices and invalidate the current access code.',
         'session-favorites': 'Manage saved folders, sessions, and named workspaces.',
       };
       return clean(label) + '\n\n' + description[action] + '\n\nPress Enter or click the action to open it.';
@@ -669,7 +684,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       ? (failedTurn && !busy && !voice?.active ? recoveryButtons : hints)
       : ' Esc Close   ↑/↓ PgUp/PgDn Scroll');
     const inSettings = dialog === 'settings';
-    const editing = dialog === 'reset' || dialog === 'directory' || dialog === 'favorite-session' || (inSettings && settingsPrompt);
+    const editing = dialog === 'project-report' || dialog === 'reset' || dialog === 'directory' || dialog === 'favorite-session' || (inSettings && settingsPrompt);
     const menu = inSettings && !settingsPrompt && !settingsResult;
     const workspaceMenu = dialog === 'workspace';
     const tabMenu = dialog === 'tab-detail';
@@ -682,7 +697,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     workspaceDetail.left = leftWidth + 1;
     control.right = split ? columns - leftWidth : 0;
     canvas.style.bg = dialog ? indexedColor(palette.panel) : canvas.style.bg;
-    const footer = inSettings || editing || dialog === 'recap' || dialog === 'system' || workspaceMenu || tabMenu || dialog === 'tab-close' || dialog === 'watch-preview';
+    const footer = inSettings || editing || dialog === 'recap' || dialog === 'system' || workspaceMenu || tabMenu || dialog === 'tab-close' || dialog === 'remote-revoke' || dialog === 'watch-preview';
     control.hidden = !dialog;
     control.top = headerRows;
     control.bottom = footer ? Math.min(editing ? 2 : 1, rows - 1) : 0;
@@ -807,6 +822,8 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     }
     setControlContent(kind === 'reset' ? resetWarning + '\n\n' + resetInstruction
       : kind === 'favorite-session' ? favoritePrompt()
+      : kind === 'project-report' ? 'Project report\n\nSource: recent messages in this Echo conversation. Enter an optional focus, then press Enter. To use one Codex tab, type /codex-report <tab number>.'
+      : kind === 'remote-revoke' ? 'Sign out all Echo Remote devices?\n\nPress Enter to confirm or Esc to go back.'
       : kind === 'tab-close' ? 'Close tab ' + clean(tabDetail.name) + '? Its running processes will stop.\n\nPress Enter to confirm.'
         : kind === 'system' ? clean('System\n\n' + (currentOverview?.details ?? 'Unavailable'))
         : '');
@@ -815,9 +832,11 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
   }
 
   function startDailyRecap() {
+    if (!dailySelection.size) return;
+    const panes = [...dailySelection];
     if (recapController || busy || voice?.active) {
       dialog = undefined;
-      append(recapController ? 'An end-of-day recap is already running.' : 'Wait for the current Echo turn to finish.');
+      append(recapController ? 'Daily is already running.' : 'Wait for the current Echo turn to finish.');
       return;
     }
     const controller = new AbortController();
@@ -826,13 +845,13 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     const progress = (remaining, total) => {
       if (closed || controller.signal.aborted || dialog !== 'recap') return;
       setControlContent(remaining > 0
-        ? `Waiting for ${remaining} of ${total} Codex tabs…\n\nKeep Echo open until the recap is saved.`
+        ? `Waiting for ${remaining} of ${total} selected Codex tabs…\n\nKeep Echo open until the recap is saved.`
         : 'Preparing the recap…');
       draw();
     };
-    setControlContent('Requesting recaps from Codex…');
+    setControlContent('Requesting Daily from the selected Codex tabs…');
     draw();
-    void dailyRecap(controller.signal, progress).then(text => {
+    void dailyRecap(controller.signal, progress, panes).then(text => {
       if (closed || controller.signal.aborted) return;
       if (dialog === 'recap') dialog = undefined;
       append(text, 'assistant');
@@ -855,6 +874,13 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       if (workspaceSplit) return draw();
       return openControl('tab-detail');
     }
+    if (action === 'watch') return openSettings('Watch');
+    if (action === 'remote') return launch('remote', cwd);
+    if (action === 'remote-revoke') return openControl(action);
+    if (action === 'project-report') {
+      if (!busy && !voice?.active) return openControl(action);
+      return;
+    }
     if (action === 'system') return openControl(action);
     if (action === 'session-favorites') return openSettings('Favorites');
     launchAction = item;
@@ -868,14 +894,18 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     dialog = 'settings';
     settingsMenu = menu;
     if (menu === 'Saved sessions') sessionFavorites = favoriteSessions();
-    if (menu === 'Watch') {
+    if (menu === 'Watch' || menu === 'Daily') {
       try {
-        watchItems = watchTabs().map(tab => [clean(tab.label), 'watch-tab', undefined, tab]);
+        watchItems = watchTabs().map(tab => [clean(tab.label), menu === 'Daily' ? 'daily-tab' : 'watch-tab', undefined, tab]);
         if (!watchItems.length) watchItems = [['No Codex tabs are open.']];
       } catch (error) {
         watchItems = [[clean(error.message).replace(/\s+/g, ' ')]];
       }
-      if (watchPending()) watchItems.push(['Remove attached excerpt', 'watch-clear']);
+      if (menu === 'Daily') {
+        dailySelection.clear();
+        if (watchItems.some(([, action]) => action)) index = 1;
+      }
+      if (menu === 'Watch' && watchPending()) watchItems.push(['Remove attached excerpt', 'watch-clear']);
     }
     if (menu === 'Context used') lastContext = contextUsed();
     if (menu === 'Review memories') {
@@ -990,6 +1020,12 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       settingsFeedback = 'Excerpt removed.';
       return draw();
     }
+    if (name === 'daily-tab') {
+      if (dailySelection.has(value.pane)) dailySelection.delete(value.pane);
+      else dailySelection.add(value.pane);
+      return draw();
+    }
+    if (name === 'daily-run') return startDailyRecap();
     if (name === 'watch-tab') {
       watchTab = value;
       return openSettings('Watch tab');
@@ -1049,7 +1085,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       if (settingsMenu === 'Folder details') return openSettings('Saved folders');
       if (settingsMenu === 'Workspace preset') return openSettings('Saved workspaces');
       if (['Saved folders', 'Saved sessions', 'Saved workspaces'].includes(settingsMenu)) return openSettings('Favorites');
-      if (settingsMenu === 'Watch') {
+      if (settingsMenu === 'Watch' || settingsMenu === 'Daily') {
         dialog = undefined;
         return draw();
       }
@@ -1200,7 +1236,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
         recapController?.abort();
         recapController = undefined;
         dialog = undefined;
-        return append('End-of-day recap cancelled.');
+        return append('Daily cancelled.');
       }
       if (dialog === 'tab-close' || dialog === 'favorite-session') return openControl('tab-detail');
       if (dialog === 'directory' || dialog === 'tab-detail') return openControl('workspace');
@@ -1221,6 +1257,16 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
       } catch (error) {
         sessionFavoriteNotice = error.message;
         setControlContent(favoritePrompt());
+      }
+    } else if (dialog === 'remote-revoke') {
+      if (key.full === 'enter') {
+        try {
+          launch('remote-revoke', cwd);
+          setControlContent('Remote access revoked. Restart the Echo Remote tab to pair again.\n\nPress Esc to close.');
+          dialog = 'remote-revoked';
+        } catch (error) {
+          setControlContent(clean(error.message));
+        }
       }
     } else if (dialog === 'tab-close') {
       if (key.full === 'enter') return useTab('kill');
@@ -1244,6 +1290,11 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     } else if (dialog === 'system') {
       if (key.full === 'enter') dialog = undefined;
     } else if (key.full === 'enter') {
+      if (dialog === 'project-report') {
+        dialog = undefined;
+        if (!busy && !voice?.active) sendEntry({ text: '/project-report ' + field.trim() });
+        return draw();
+      }
       if (dialog === 'directory') {
         try {
           launch(launchAction[1], field);
@@ -1626,7 +1677,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     if (key.name === 'f5') return openControl('workspace');
     if (settings && key.name === 'f6') return openSettings();
     if (dialog) return controlKey(ch, key);
-    if (key.name === 'f11' && morningRecap) return morningRecap();
+    if (key.name === 'f11' && dailyRecap) return openSettings('Daily');
     if (key.name === 'f9' || key.name === 'f10') {
       const tabs = chatTabs?.() ?? [];
       if (tabs.length < 2) return;
@@ -1742,7 +1793,7 @@ export function createWorkspaceChatUI({ cwd, messages, commands, interrupt, shut
     openWorkspaceTool(action) {
       help.hide();
       if (action === 'watch') return openSettings('Watch');
-      if (action === 'recap' && dailyRecap) return startDailyRecap();
+      if (action === 'recap' && dailyRecap) return openSettings('Daily');
     },
     showFavoriteDialog(tab, kind) {
       if (kind === 'session') {

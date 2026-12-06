@@ -615,16 +615,10 @@ try:
              'Wide Codex dock is not 80 columns')
     command('select-pane', '-t', 'echo:2.1')
     os.write(master, b'\x1b[23~')  # F11
-    wait_for(lambda: 'Morning recap requested in Codex' in capture('-t', 'echo:2.0'),
-             'Morning recap did not reach the active Codex session')
-    assert 'Morning recap requested in Codex' not in capture('-t', 'echo:1.0')
-    wait_for(lambda: command('display-message', '-p', '#{E:@echo_morning_available}') == '1',
-             'The coffee control should be available on Codex')
-    os.write(master, b'\x1b[<0;4;2M\x1b[<0;4;2m')
-    wait_for(lambda: capture('-t', 'echo:2.0').count('Morning recap requested in Codex') == 2,
-             'Coffee click did not send a recap request to Codex')
-
-
+    wait_for(lambda: 'Run Daily' in capture('-t', 'echo:2.1'), 'F11 did not open the Daily picker')
+    assert 'Morning recap requested in Codex' not in capture('-t', 'echo:2.0')
+    os.write(master, b'\x1b')
+    wait_for(lambda: 'Run Daily' not in capture('-t', 'echo:2.1'), 'Daily picker did not close')
     def click_menu_item(label, shortcut=None):
         output = bytearray()
         deadline = time.monotonic() + 4
@@ -813,18 +807,11 @@ try:
     wait_for(lambda: shown_width('echo:2.1') == dock_width() == '61',
              'Echo did not narrow again with the terminal')
 
-    os.write(master, b'\x02R')
-    click_menu_item(b'Watch', b'w')
-    wait_for(lambda: '[ 2 · Codex ]' in capture('-t', 'echo:2.1'), 'Echo cup did not open Watch')
-    os.write(master, b'\x03')
-    wait_for(lambda: '[ 2 · Codex ]' not in capture('-t', 'echo:2.1'), 'Watch did not close')
     command('select-pane', '-t', 'echo:2.1')
-    os.write(master, b'\x15/workspace\r')
-    wait_for(lambda: 'Favorites' in capture('-t', 'echo:2.1'), 'Workspace did not open in the narrow dock')
-    os.write(master, b'\x1b')
-    wait_for(lambda: 'Workspace actions' not in capture('-t', 'echo:2.1'), 'Workspace did not close')
-    os.write(master, b'\x15/watch\r')
-    wait_for(lambda: '[ 2 · Codex ]' in capture('-t', 'echo:2.1'), 'Watch did not reopen from the composer')
+    os.write(master, b'\x1b[15~')
+    wait_for(lambda: 'Workspace actions' in capture('-t', 'echo:2.1'), 'Workspace did not open')
+    os.write(master, b'8')
+    wait_for(lambda: '[ 2 · Codex ]' in capture('-t', 'echo:2.1'), 'Workspace Watch did not open')
     os.write(master, b'\r')
     wait_for(lambda: 'Ask Codex for a summary' in capture('-t', 'echo:2.1'), 'Watch summary menu missing')
     os.write(master, b'\r')
@@ -888,10 +875,10 @@ try:
     active_format = command('show-options', '-gwv', 'window-status-current-format')
     assert '[#I:#W]' in active_format
     assert active_format == command('display-message', '-p', '-t', 'echo:2', '#{window-status-current-format}')
-    work_width = int(command('display-message', '-p', '-t', 'echo:2.0', '#{pane_width}'))
-    tab_x = work_width - 3
+    # Work tabs start at the left edge now that Daily has a single cup beside Echo.
+    tab_x = 16
     os.write(master, f'\x1b[<2;{tab_x};2M\x1b[<2;{tab_x};2m'.encode())
-    click_menu_item(b'Tab outline    (c)', b'c')
+    click_menu_item(b'Tab outline', b'c')
     click_menu_item(b'Alert', b'p')
     os.write(master, b'\x02<')
     click_menu_item(b'Tab outline', b'c')
@@ -987,8 +974,9 @@ try:
     assert command('list-panes', '-s', '-t', 'echo:', '-F', '#{pane_id} #{pane_pid}') == original_panes
     command('select-pane', '-t', target)
     os.write(master, b'\x02R')
-    click_menu_item(b'End-of-day recap', b'r')
-    wait_for(lambda: 'End-of-day recap · ' in capture('-t', target), 'Daily recap was not saved in chat')
+    wait_for(lambda: 'Run Daily' in capture('-t', target), 'Daily picker did not open')
+    os.write(master, b'\r\x1b[A\r')
+    wait_for(lambda: 'Daily · ' in capture('-t', target), 'Daily was not saved in chat')
     import sqlite3
     with sqlite3.connect(pathlib.Path(os.environ['ECHO_DATA_DIR']) / 'echo.sqlite') as database:
         row = database.execute("SELECT value FROM settings WHERE key LIKE 'lastDailyRecap:%'").fetchone()
@@ -1047,7 +1035,7 @@ try:
     command('select-pane', '-t', 'echo:1.1')
     wait_for(lambda: 'Settings' in capture('-t', 'echo:1.1'), 'Restored Echo chat did not open')
     os.write(master, b'/clear\r')
-    wait_for(lambda: 'End-of-day recap · ' not in capture('-t', 'echo:1.1'), 'Recap still on screen after clearing')
+    wait_for(lambda: 'Daily · ' not in capture('-t', 'echo:1.1'), 'Recap still on screen after clearing')
     os.write(master, b'/last-recap\r')
     wait_for(lambda: 'Keep the parser simple.' in capture('-t', 'echo:1.1'), 'Last recap missing after reopening')
     os.write(master, b'\x1b[21~')  # F10 selects the restored project chat.

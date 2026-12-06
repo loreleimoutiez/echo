@@ -20,7 +20,7 @@ test('daily recap collects Codex replies independently and preserves unavailable
       ? readWatchSummary(`• ${request.start}\nShipped navigation. Tomorrow: check search.\n${request.end}`, request)
       : undefined,
   });
-  assert.match(sent.get('Website'), /end-of-day recap.*steps for tomorrow/);
+  assert.match(sent.get('Website'), /Daily handover.*steps when we resume/);
   assert.notEqual(sent.get('Website'), sent.get('Backlog'));
   assert.deepEqual(results, [
     { ...tabs[0], summary: 'Shipped navigation. Tomorrow: check search.' },

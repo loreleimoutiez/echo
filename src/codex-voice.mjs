@@ -73,7 +73,7 @@ export function readCodexApproval(tmux, pane) {
   return text;
 }
 
-const approvalHeading = /(?:Would you like to (?:run the following command|make the following edits|grant these permissions|send input to (?:(?:the existing )?terminal))|Do you want to approve network access to|Codex cannot display this form from)/i;
+const approvalHeading = /(?:Would you like to (?:run the following command|make the following edits|grant these permissions|send input to (?:(?:the existing )?terminal))|Do you want to approve network access to|Allow the .+? MCP server to run tool|Codex cannot display this form from)/i;
 const planHeading = /\bImplement this plan\?/i;
 const numberedQuestion = /(?:^|\s)Question\s+\d+\s*\/\s*\d+\b/i;
 
@@ -84,7 +84,25 @@ export function readCodexPrompt(tmux, pane) {
   const lines = screen.trimEnd().split('\n');
   const heading = lines.findLastIndex(line =>
     kind === 'approval' ? approvalHeading.test(line) : numberedQuestion.test(line) || planHeading.test(line));
-  return { kind, text: lines.slice(heading >= 0 ? heading : -12).join('\n').trim().slice(0, 1800).toWellFormed() };
+  const screenPrompt = lines.slice(heading >= 0 ? heading : -12).join('\n').trim();
+  const result = { kind, text: screenPrompt.slice(0, 1800).toWellFormed() };
+  const footer = lines.slice(-4).join(' ');
+  // Only submit single menus whose selection and Enter behavior are visible.
+  if (heading < 0 || screenPrompt.length > 1800
+      || !/\b(?:enter|return) to (?:submit|confirm|select)\b/i.test(footer)
+      || /submit all|navigate fields|add details/i.test(footer)) return result;
+  const options = lines.slice(heading + 1).flatMap(line => {
+    const option = /^\s*([›❯])?\s*(\d{1,2})[.)]\s+(.+?)\s*$/.exec(line);
+    return option ? [{ number: Number(option[2]), label: option[3], selected: Boolean(option[1]) }] : [];
+  });
+  const selected = options.findIndex(option => option.selected);
+  if (options.length >= 2 && options.length <= 9 && selected >= 0
+      && options.filter(option => option.selected).length === 1
+      && options.every((option, index) => option.number >= 1 && option.number <= 9 && (!index || option.number > options[index - 1].number))) {
+    const mode = tmux(['display-message', '-p', '-t', pane, '#{pane_in_mode}']).trim();
+    if (mode === '0') result.options = options;
+  }
+  return result;
 }
 
 export const codexActivityLabel = {
@@ -126,7 +144,7 @@ function readCodexReply(file, completedOnly) {
   try {
     descriptor = openSync(file, 'r');
     const { size } = fstatSync(descriptor);
-    const offset = Math.max(0, size - 512 * 1024);
+    const offset = Math.max(0, size - 4 * 1024 * 1024);
     const buffer = Buffer.alloc(size - offset);
     const bytes = readSync(descriptor, buffer, 0, buffer.length, offset);
     const lines = buffer.subarray(0, bytes).toString('utf8').split('\n');
@@ -139,6 +157,10 @@ function readCodexReply(file, completedOnly) {
         if (type === 'event_msg' && ['task_complete', 'turn_complete'].includes(payload?.type)
           && typeof payload.last_agent_message === 'string' && payload.last_agent_message.trim()) {
           return completedOnly ? { key: payload.turn_id || position, timestamp } : payload.last_agent_message;
+        }
+        if (!completedOnly && type === 'event_msg' && payload?.type === 'agent_message'
+          && payload.phase === 'final_answer' && typeof payload.message === 'string' && payload.message.trim()) {
+          return payload.message;
         }
         if (!completedOnly && type === 'response_item' && payload?.role === 'assistant' && payload.phase === 'final_answer') {
           const reply = payload.content?.map(part => part.text || '').join('\n');

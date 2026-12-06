@@ -7,16 +7,24 @@ fail() {
 }
 
 desktop_mode=ask
-case "${1:-}" in
-  '') ;;
-  --desktop) desktop_mode=install ;;
-  --no-desktop) desktop_mode=skip ;;
-  --help|-h)
-    printf 'Usage: ./install.sh [--desktop|--no-desktop]\n'
-    exit 0 ;;
-  *) fail "Unknown option: $1. Use --help for usage." ;;
-esac
-(( $# <= 1 )) || fail "Pass at most one option."
+check_only=false
+guided=false
+can_launch=true
+for option in "$@"; do
+  case "$option" in
+    --check) check_only=true ;;
+    --guided) guided=true ;;
+    --no-launch) can_launch=false ;;
+    --desktop) desktop_mode=install ;;
+    --no-desktop) desktop_mode=skip ;;
+    --help|-h)
+      printf 'Usage: ./install.sh [--guided] [--check | --desktop | --no-desktop] [--no-launch]\n'
+      exit 0 ;;
+    *) fail "Unknown option: $option. Use --help for usage." ;;
+  esac
+done
+if "$guided" && "$check_only"; then fail 'Use either --guided or --check.'; fi
+if "$guided" && [[ ! -t 0 ]]; then fail 'Run --guided in an interactive terminal.'; fi
 
 root="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd -P)"
 entry="$root/bin/echo-tui"
@@ -41,6 +49,79 @@ find_executable() {
   executable="$(type -P -- "$1")" && [[ -f "$executable" && -x "$executable" ]] || return 1
   realpath -s -- "$executable"
 }
+
+ask() {
+  local answer
+  read -r -p "$1 [y/N] " answer || return 1
+  [[ "${answer,,}" == y || "${answer,,}" == yes ]]
+}
+
+node_supported() {
+  local reported
+  reported="$("$1" --version 2>/dev/null)" || return 1
+  [[ "$reported" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ ]] &&
+    (( 10#${BASH_REMATCH[1]} > 22 ||
+        (10#${BASH_REMATCH[1]} == 22 && 10#${BASH_REMATCH[2]} >= 13) ))
+}
+
+guided_node() (
+  set -e
+  local arch archive stage
+  case "$(uname -m)" in
+    x86_64) arch=x64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) fail 'Install Node.js 22.13 or newer for your CPU, then rerun the installer.' ;;
+  esac
+  stage="$(mktemp -d)"
+  trap 'rm -rf -- "$stage"' EXIT
+  local release=https://nodejs.org/dist/latest-v24.x
+  cd -- "$stage"
+  curl -fsSL "$release/SHASUMS256.txt" -o SHASUMS256.txt
+  archive="$(awk -v platform="linux-$arch.tar.xz" '$2 ~ ("-" platform "$") { print $2; exit }' SHASUMS256.txt)"
+  [[ "$archive" =~ ^node-v24\.[0-9]+\.[0-9]+-linux-(x64|arm64)\.tar\.xz$ ]] || fail 'Node.js release archive was not found.'
+  curl -fsSL "$release/$archive" -o "$archive"
+  awk -v file="$archive" '$2 == file' SHASUMS256.txt | sha256sum --check --status
+  mkdir -p -- "${data_dir%/}/echo"
+  tar -xJf "$archive" -C "${data_dir%/}/echo"
+  printf '%s\n' "${data_dir%/}/echo/${archive%.tar.xz}/bin"
+)
+
+guided_install() {
+  local node_path='' stage='' tool
+  local -a packages=()
+  for tool in curl tmux xz; do
+    if ! find_executable "$tool" >/dev/null; then
+      case "$tool" in xz) packages+=(xz-utils) ;; *) packages+=("$tool") ;; esac
+    fi
+  done
+  if (( ${#packages[@]} )) && command -v apt-get >/dev/null &&
+    ask "Install these system packages with apt: ${packages[*]}?"; then
+    sudo apt-get install -- "${packages[@]}" || fail 'The system packages could not be installed.'
+  fi
+
+  node_path="$(find_executable node || true)"
+  if ! node_supported "$node_path"; then
+    if ask 'Download Node.js 24 and npm from nodejs.org for this user?'; then
+      node_path="$(guided_node)" || fail 'The Node.js download could not be installed.'
+      export PATH="$node_path:$PATH"
+    fi
+  fi
+  if ! find_executable awf >/dev/null &&
+    ask 'Install AWF for Echo chat, project reports, and handovers? The official installer may request administrator permission.'; then
+    stage="$(mktemp)"
+    if ! curl -fsSL https://raw.githubusercontent.com/awf-project/cli/main/scripts/install.sh -o "$stage" ||
+      ! sh "$stage"; then
+      rm -f -- "$stage"
+      fail 'AWF installation failed.'
+    fi
+    rm -f -- "$stage"
+  fi
+  if ! find_executable codex >/dev/null &&
+    ask 'Install the official Codex CLI in your local user tools directory?'; then
+    npm install --global --prefix "${HOME%/}/.local" @openai/codex || fail 'Codex installation failed.'
+  fi
+}
+
 
 matches_legacy_desktop() {
   cmp -s -- "$1" <(printf '%s\n' \
@@ -70,8 +151,12 @@ check_destination() {
   fail "Refusing to overwrite $file. Move it aside if you want to install Echo here."
 }
 
-check_destination "$command_file" '#!/bin/bash'
-check_destination "$desktop_file" '[Desktop Entry]'
+if ! "$check_only"; then
+  check_destination "$command_file" '#!/bin/bash'
+  check_destination "$desktop_file" '[Desktop Entry]'
+fi
+
+if "$guided"; then guided_install; fi
 
 node_bin="$(find_executable node)" || fail "Node.js 22.13 or newer is required. Make node available on PATH."
 node_version="$("$node_bin" --version)" || fail "Could not run $node_bin."
@@ -90,6 +175,18 @@ if [[ ! "$tmux_version" =~ ^tmux\ ([0-9]+)\.([0-9]+) ]] ||
 fi
 awf_bin="$(find_executable awf)" || fail "AWF is required. Make awf available on PATH."
 codex_bin="$(find_executable codex)" || fail "Codex CLI is required. Make codex available on PATH."
+
+if "$check_only"; then
+  printf '%s\n' 'Core dependencies are ready.'
+  for dependency in tailscale qrencode ffplay pdftotext wl-copy wl-paste xclip xsel; do
+    if find_executable "$dependency" >/dev/null; then
+      printf '  %-12s available\n' "$dependency"
+    else
+      printf '  %-12s missing (optional)\n' "$dependency"
+    fi
+  done
+  exit 0
+fi
 
 (cd -- "$root" && "$npm_bin" ci) || fail "npm ci failed in $root."
 
@@ -202,4 +299,17 @@ install_desktop_shortcut() {
 
 if [[ "$desktop_mode" != skip ]]; then
   install_desktop_shortcut
+fi
+
+if "$guided"; then
+  printf '\nFirst conversation\n'
+  if "$codex_bin" login status >/dev/null 2>&1; then
+    printf '%s\n' 'Codex is signed in.'
+  elif ask 'Sign in to Codex for Echo’s default conversation model?'; then
+    "$codex_bin" login || printf '%s\n' 'You can sign in later with codex login.'
+  fi
+  if "$can_launch" && ask 'Open Echo now?'; then
+    exec "$command_file"
+  fi
+  printf 'Open Echo with %q when ready.\n' "$command_file"
 fi

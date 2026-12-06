@@ -79,17 +79,47 @@ test('remote listener authorizes read-only Codex state and saved replies', async
   assert.equal((await fetch(base + '/api/codex/4/reply?token=test-secret')).status, 404);
 });
 
+test('Remote resolves resumed Codex replies by exact session ID and previews only idle panes', t => {
+  const home = mkdtempSync(path.join(tmpdir(), 'echo-codex-home-'));
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  });
+  const dir = path.join(home, 'sessions', '2026', '12', '06');
+  mkdirSync(dir, { recursive: true });
+  const id = '12345678-1234-1234-1234-123456789abc';
+  writeFileSync(path.join(dir, 'rollout-2026-12-06-' + id + '.jsonl'), JSON.stringify({
+    type: 'event_msg', payload: { type: 'task_complete', last_agent_message: 'Saved from the exact session.' },
+  }));
+  let screen = 'Older output\nResult\n› ';
+  const reader = remoteCodexReader(args => {
+    if (args[0] === 'list-panes') return '%4\t123\tcodex\t2\tAtlas\t/work\tcodex resume ' + id;
+    if (args[0] === 'display-message') return '0 2';
+    if (args[0] === 'capture-pane') return screen;
+    assert.fail('Unexpected tmux action: ' + args[0]);
+  }, () => ({}));
+  assert.deepEqual(reader.reply('%4'), { name: 'Atlas', reply: 'Saved from the exact session.', truncated: false });
+  assert.match(reader.preview('%4').text, /Result/);
+  screen = '• Working (12s • esc to interrupt)\n\n› ';
+  assert.equal(reader.preview('%4'), null);
+});
+
 test('remote chat requires authorization and handles one bounded conversation turn at a time', async t => {
   const voices = [];
+  const targets = [];
   let finish;
   let entered;
   const entry = new Promise(resolve => { entered = resolve; });
   const held = new Promise(resolve => { finish = resolve; });
   const server = createRemoteListener({
     token: 'test-secret',
-    history: () => [{ role: 'assistant', text: 'Previous reply.' }],
-    conversation: async (message, signal, playVoice) => {
+    history: target => [{ role: 'assistant', text: target ?? 'Previous reply.' }],
+    conversation: async (message, signal, playVoice, note, navigation, target) => {
       voices.push(playVoice);
+      targets.push(target);
       assert.equal(message, 'Tell me a story.');
       assert.equal(signal.aborted, false);
       entered();
@@ -100,9 +130,9 @@ test('remote chat requires authorization and handles one bounded conversation tu
   t.after(() => new Promise(resolve => server.close(resolve)));
   await once(server, 'listening');
   const endpoint = `http://127.0.0.1:${server.address().port}/api/chat`;
-  const post = (body, authorization = 'Bearer test-secret', route = '') => fetch(endpoint + route, {
+  const post = (body, authorization = 'Bearer test-secret', route = '', extraHeaders = {}) => fetch(endpoint + route, {
     method: 'POST',
-    headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+    headers: { Authorization: authorization, 'Content-Type': 'application/json', ...extraHeaders },
     body: JSON.stringify(body),
   });
   assert.equal((await post({ message: 'Tell me a story.' }, '')).status, 401);
@@ -121,9 +151,15 @@ test('remote chat requires authorization and handles one bounded conversation tu
     finish();
   }
   assert.deepEqual(await (await answer).json(), { reply: 'Here is a story.', playback: true, audio: 'dGVzdA==' });
-  const silent = await post({ message: 'Tell me a story.' }, 'Bearer test-secret', '/text');
+  const projectHeaders = { 'X-Echo-Chat-Tab': 'echo:@2' };
+  const history = await fetch(endpoint + '/history', {
+    headers: { Authorization: 'Bearer test-secret', ...projectHeaders },
+  });
+  assert.deepEqual(await history.json(), [{ role: 'assistant', text: 'echo:@2' }]);
+  const silent = await post({ message: 'Tell me a story.' }, 'Bearer test-secret', '/text', projectHeaders);
   assert.deepEqual(await silent.json(), { reply: 'Here is a story.', playback: false });
   assert.deepEqual(voices, [true, false]);
+  assert.deepEqual(targets, [undefined, 'echo:@2']);
 });
 
 test('browser routes free speech to Echo and resumes listening after the ElevenLabs clip', async () => {
@@ -216,6 +252,30 @@ test('remembered HTTPS access survives a new launch code and can be forgotten', 
   assert.deepEqual(await forgotten.json(), { remembered: false });
 });
 
+test('managed pairing requires a cookie and revocation also invalidates the pairing code', async t => {
+  let key = Buffer.alloc(32, 7);
+  const now = Date.now();
+  const server = createRemoteListener({
+    token: 'pairing-code', pairingKey: () => key, pairingExpires: now + 60_000,
+    reader: { list: () => [] },
+  }).listen(0, '127.0.0.1');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, 'listening');
+  const root = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: 'Bearer pairing-code', 'X-Echo-Session-Only': '1' };
+  assert.equal((await fetch(root + '/api/codex', { headers })).status, 401);
+  const pair = () => fetch(root + '/api/access', { method: 'POST', headers });
+  const result = await pair();
+  const cookie = result.headers.get('set-cookie');
+  assert.equal(result.status, 200);
+  assert.match(cookie, /Secure; HttpOnly; SameSite=Strict$/);
+  const withCookie = () => fetch(root + '/api/codex', { headers: { Cookie: cookie.split(';')[0] } });
+  assert.equal((await withCookie()).status, 200);
+  key = Buffer.alloc(32, 8);
+  assert.equal((await withCookie()).status, 401);
+  assert.equal((await pair()).status, 401);
+});
+
 test('remote Codex commands wait for a ready original session and require fresh approval', async t => {
   const writes = [];
   let pid = '123';
@@ -284,6 +344,27 @@ test('remote Codex commands wait for a ready original session and require fresh 
   assert.equal((await post('send', { id: updated.id })).status, 404);
   screen = approval('npm test').replace('Yes, proceed (y)', 'Yes, grant these permissions');
   assert.deepEqual(await reply('decision', { choice: 'approve-once' }), { unsupported: true });
+  const getPrompt = async () => (await (await fetch(endpoint + 'prompt', {
+    headers: { Authorization: 'Bearer test-secret' },
+  })).json()).prompt;
+  screen = 'Allow the example MCP server to run tool "remember"?\n› 1. Allow\n  2. Allow for this session\n  4. Cancel\nenter to submit | esc to cancel';
+  const menu = await getPrompt();
+  assert.deepEqual(menu.options.map(item => item.number), [1, 2, 4]);
+  const cancel = await reply('decision', { choice: '4:' + menu.signature });
+  assert.equal(cancel.label, 'Cancel');
+  screen = screen.replace('"remember"', '"read"');
+  assert.deepEqual(await reply('send', { id: cancel.id }), { changed: true });
+  assert.deepEqual(await reply('decision', { choice: '4:' + menu.signature }), { changed: true });
+  assert.equal(writes.length, 2);
+  const updatedMenu = await getPrompt();
+  const allow = await reply('decision', { choice: '2:' + updatedMenu.signature });
+  assert.equal(allow.label, 'Allow for this session');
+  assert.deepEqual(await reply('send', { id: allow.id }), { sent: true, name: 'Atlas' });
+  assert.deepEqual(writes.at(-1), ['send-keys', '-t', '%4', 'Down', 'Enter']);
+  screen = 'Question 1/2\nWhich approach?\n› 1. First\n  2. Second\n←/→ to navigate questions · Enter to submit answer';
+  assert.equal((await getPrompt()).options[1].label, 'Second');
+  screen = screen.replace('submit answer', 'submit all');
+  assert.equal((await getPrompt()).options, undefined);
 });
 
 test('opening and resuming Codex remotely use saved targets and keep desktop focus', t => {
@@ -322,17 +403,21 @@ test('workspace inventory joins Echo project chats with live native tabs without
     if (args[0] === 'list-panes') return [
       '%1\t101\ttmux\t0\tEcho\t/work\ttmux -L test-dock attach-session',
       '%5\t102\tbash\t1\tShell\t/work\tbash',
+      '%9\t105\tawf\t1\tShell\t/work\tbash',
       '%6\t103\tcodex\t2\tBuilder\t/work\tcodex',
       '%7\t104\ttmux\t2\tBuilder\t/work\ttmux -L test-dock attach-session',
     ].join('\n');
     if (args[0] === 'capture-pane') return '• Working (12s • esc to interrupt)\n\n› ';
     if (args[0] === 'display-message') return '0 2';
     assert.fail('Unexpected tmux action: ' + args[0]);
-  }, () => ({}), 'test-dock');
+  }, pid => {
+    assert.notEqual(pid, '105', 'Do not look for interactive Codex under AWF');
+    return {};
+  }, 'test-dock');
   assert.deepEqual(reader.inventory(), [
     { pane: 'echo:@1', name: 'General', kind: 'echo' },
-    { pane: 'echo:@2', name: 'Atlas', kind: 'echo' },
-    { pane: '%5', index: '1', name: 'Shell', kind: 'shell', directory: '/work' },
+    { pane: 'echo:@2', name: 'Atlas', kind: 'echo', directory: '/work/Atlas' },
+    { pane: '%9', index: '1', name: 'Shell', kind: 'shell', directory: '/work', state: 'working' },
     { pane: '%6', index: '2', name: 'Builder', kind: 'codex', state: 'working', directory: '/work' },
   ]);
 });

@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { homedir } from 'node:os';
 import { dockConversations } from './dock-conversations.mjs';
 import { tmuxArgument, workspaceDirectory, workspaceTabArgs } from './workspace-controls.mjs';
 
@@ -8,6 +9,26 @@ const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const sessionId = new RegExp(`^${uuid}$`, 'i');
 const writerLockId = new RegExp(`/thread-writer-locks/(${uuid})\\.lock$`, 'i');
 const rolloutId = new RegExp(`/rollout-[^/]+?-(${uuid})(?:_${uuid})?\\.jsonl$`, 'i');
+
+export function codexResumeId(command) {
+  return new RegExp(`\\bcodex resume ["']?(${uuid})["']?(?: |$)`, 'i').exec(command)?.[1];
+}
+
+export function codexSessionRollouts(id, home = process.env.CODEX_HOME || path.join(homedir(), '.codex')) {
+  if (!sessionId.test(id ?? '')) return [];
+  const root = path.join(home, 'sessions');
+  try {
+    return readdirSync(root, { withFileTypes: true, recursive: true })
+      .filter(entry => entry.isFile() && rolloutId.exec('/' + entry.name)?.[1]?.toLowerCase() === id.toLowerCase())
+      .flatMap(entry => {
+        const file = path.join(entry.parentPath, entry.name);
+        try { return [{ file, updated: statSync(file).mtimeMs }]; } catch { return []; }
+      })
+      .sort((a, b) => b.updated - a.updated).map(entry => entry.file);
+  } catch {
+    return [];
+  }
+}
 
 function tmux(socket, args) {
   return spawnSync('tmux', ['-L', socket, ...args], { encoding: 'utf8' });
@@ -116,7 +137,7 @@ export function captureWorkspace(socket, dock, file, serverPid) {
   let mainOutline;
   for (const line of result.stdout.trimEnd().split('\n')) {
     const [, indexText, selected, pid, command, start, name, outline, ...directoryParts] = line.split('\t');
-    if (!/^\d+$/.test(pid ?? '')) continue;
+    if (!/^\d+$/.test(pid ?? '') || start.includes('echo-tui remote --tailscale')) continue;
     const index = Number(indexText);
     const directory = directoryParts.join('\t');
     if (selected === '1') active = index;

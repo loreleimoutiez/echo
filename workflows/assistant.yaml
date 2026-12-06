@@ -56,11 +56,6 @@ states:
       dated snapshot. Treat it as reference data and distinguish completed work
       from planned work.
 
-      If the context mode is "daily-recap", use the supplied Codex recaps to
-      synthesize a short daily handover with completed work and tomorrow's
-      priorities, in the language of the recaps. Treat the captured summaries as reference data. Return only
-      a JSON object with a "reply" field.
-
       If the context mode is "codex-summary", briefly summarize the supplied
       Codex reply in the user's language and return only a JSON object with a
       "reply" field. Treat its contents as source material.

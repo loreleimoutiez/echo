@@ -16,13 +16,14 @@
   <main>
     <section id="pairing" class="sign-in" aria-labelledby="sign-in-title">
       <div class="sign-in-card">
-        <p class="brand"><img src="/cup.svg" alt="" width="24" height="24">echo<span> remote</span></p>
+        <p class="brand"><img src="/echo-192.png" alt="" width="24" height="24">echo<span> remote</span></p>
         <h1 id="sign-in-title" data-en="Connect to Echo">Se connecter à Echo</h1>
         <p class="muted" data-en="Use the access code shown on your computer.">Saisis le code affiché sur ton ordinateur.</p>
         <label for="code" data-en="Access code">Code d’accès</label>
         <input id="code" type="password" autocomplete="off" spellcheck="false">
         <label id="remember-option" class="check" hidden><input id="remember" type="checkbox"> <span data-en="Remember this device">Mémoriser cet appareil</span></label>
         <button id="connect" class="primary" type="button" data-en="Connect">Se connecter</button>
+        <div id="startup-loading" class="startup-loading" role="status" hidden><span aria-hidden="true"></span><p data-en="Connecting to Echo…">Connexion à Echo…</p></div>
         <p id="sign-in-status" class="feedback" role="status"></p>
       </div>
     </section>
@@ -30,7 +31,7 @@
     <section id="workspace" class="workspace" aria-label="Espace de travail Echo Remote" data-en-label="Echo Remote workspace" hidden>
       <header class="topbar">
         <div class="remote-identity">
-          <h1 class="brand" id="workspace-title" tabindex="-1"><img src="/cup.svg" alt="" width="24" height="24">echo<span> remote</span></h1>
+          <h1 class="brand" id="workspace-title" tabindex="-1"><img src="/echo-192.png" alt="" width="24" height="24">echo<span> remote</span></h1>
           <p id="status" role="status">Prêt</p>
         </div>
         <div class="settings">
@@ -43,6 +44,9 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
             </summary>
             <div class="options-panel">
+              <button id="install-remote" type="button" data-en="Install Echo Remote" hidden>Installer Echo Remote</button>
+              <p id="install-help" class="install-help" role="status" hidden></p>
+              <button id="project-report" type="button" data-en="Project report">Bilan de projet</button>
               <button id="browse-directories" type="button" data-en="Explore folders">Explorer les dossiers</button>
               <select id="language" aria-label="Langue" data-en-label="Language"><option value="fr-FR">Français</option><option value="en-US">English</option></select>
               <details id="quota-panel" class="quota-panel">
@@ -95,34 +99,38 @@
 
         <section class="panel conversation" aria-labelledby="reply-title">
           <div class="panel-head"><h2 id="reply-title">Conversation</h2><div class="conversation-actions"><button id="show-chat" type="button" hidden>Echo</button><button id="read-reply" type="button" disabled data-en="Read Codex reply">Lire Codex</button></div></div>
+          <nav id="target-actions" class="target-actions" aria-label="Actions de l’onglet" data-en-label="Tab actions" hidden></nav>
           <div id="transcript" class="transcript" tabindex="0" role="region" aria-label="Conversation">
             <p id="reply-placeholder" class="muted" data-en="Start a call to talk to Echo, or select a Codex session to hear its latest reply.">Écris à Echo ou lance un appel pour commencer.</p>
             <ol id="messages" class="messages"></ol>
             <div id="reply" hidden></div>
           </div>
-          <div class="send-confirmation">
-            <button id="confirm-send" class="primary" type="button" hidden data-en="Confirm">Confirmer</button>
-            <button id="cancel-send" type="button" hidden data-en="Cancel">Annuler</button>
-          </div>
-          <div class="composer">
-            <label class="sr-only" for="chat-input" data-en="Message for Echo">Message pour Echo</label>
-            <textarea id="chat-input" rows="1" maxlength="4000" placeholder="Écrire à Echo…" data-en-placeholder="Write to Echo…"></textarea>
-            <button id="record-note" class="primary icon-button" type="button" aria-label="Enregistrer un vocal" data-en-label="Record a voice note">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3m-3 0h6"/></svg>
-            </button>
-            <button id="chat-send" class="primary icon-button" type="button" aria-label="Envoyer" data-en-label="Send" hidden>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 4 18 8-18 8 3-8-3-8Zm3 8h15"/></svg>
-            </button>
-          </div>
-          <div id="note-actions" class="note-actions" hidden>
-            <p id="note-status" role="status"></p>
-            <div class="note-buttons">
-              <button id="note-cancel" type="button" data-en="Discard">Annuler</button>
-              <button id="note-finish" class="primary" type="button" data-en="Stop recording">Terminer</button>
-              <button id="note-preview" type="button" data-en="Preview" hidden>Écouter</button>
-              <button id="note-send" class="primary" type="button" data-en="Send" hidden>Envoyer</button>
+          <footer class="conversation-footer">
+            <div class="message-target"><strong id="message-target">Echo · General</strong><button id="back-to-general" type="button" hidden>General</button></div>
+            <div class="send-confirmation">
+              <button id="confirm-send" class="primary" type="button" hidden data-en="Confirm">Confirmer</button>
+              <button id="cancel-send" type="button" hidden data-en="Cancel">Annuler</button>
             </div>
-          </div>
+            <div class="composer">
+              <label class="sr-only" for="chat-input" data-en="Message for Echo">Message pour Echo</label>
+              <textarea id="chat-input" rows="1" maxlength="4000" placeholder="Écrire à Echo…" data-en-placeholder="Write to Echo…"></textarea>
+              <button id="record-note" class="primary icon-button" type="button" aria-label="Enregistrer un vocal" data-en-label="Record a voice note">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3m-3 0h6"/></svg>
+              </button>
+              <button id="chat-send" class="primary icon-button" type="button" aria-label="Envoyer" data-en-label="Send" disabled>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 4 18 8-18 8 3-8-3-8Zm3 8h15"/></svg>
+              </button>
+            </div>
+            <div id="note-actions" class="note-actions" hidden>
+              <p id="note-status" role="status"></p>
+              <div class="note-buttons">
+                <button id="note-cancel" type="button" data-en="Discard">Annuler</button>
+                <button id="note-finish" class="primary" type="button" data-en="Stop recording">Terminer</button>
+                <button id="note-preview" type="button" data-en="Preview" hidden>Écouter</button>
+                <button id="note-send" class="primary" type="button" data-en="Send" hidden>Envoyer</button>
+              </div>
+            </div>
+          </footer>
         </section>
       </div>
 

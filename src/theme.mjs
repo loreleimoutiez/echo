@@ -105,17 +105,13 @@ export function themeCup(palette) {
   };
 }
 
-function cupPixels(palette, row, availability) {
+function cupPixels(palette, row) {
   const { rim, coffee } = themeCup(palette);
   const pixel = key => key === 'r' ? rim : key === 'c' ? coffee : palette.panel;
-  const muted = key => key === '.' ? palette.panel : mix(palette.panel, palette.muted, key === 'r' ? 0.6 : 0.3);
   return Array.from(cupRows[row * 2], (upper, column) => {
     const lower = cupRows[row * 2 + 1][column];
     if (upper === '.' && lower === '.') return ' ';
-    const style = availability
-      ? `#{?${availability},#[fg=${pixel(upper)}#,bg=${pixel(lower)}],#[fg=${muted(upper)}#,bg=${muted(lower)}]}`
-      : `#[fg=${pixel(upper)} bg=${pixel(lower)}]`;
-    return style + '▀#[default]';
+    return `#[fg=${pixel(upper)} bg=${pixel(lower)}]▀#[default]`;
   }).join('');
 }
 
@@ -195,19 +191,17 @@ export function tmuxThemeCommands(palette) {
     + `#{?@echo_tab_outline,#[fg=${outline} bg=${outlineBackground}]${left}#{s/ /─/g:${emptyTitle}}${right},`
     + `#[bg=${tabBackground}]${emptyTitle}}#[norange list=on default]`
     + '#{?window_end_flag,,#{window-status-separator}}';
-  const morningButton = row => '#[align=left range=left]'
-    + cupPixels(palette, row, '#{E:@echo_morning_available}') + '#[norange default]';
   const listStart = '#[list=on align=#{status-justify}]#[list=left-marker]<#[list=right-marker]>#[list=on]';
   const listItem = '#[range=window|#{window_index}]#[push-default]';
   const listEnd = '#[pop-default]#[norange list=on default]#{?window_end_flag,,#{window-status-separator}}';
   const showWorkTab = content => `#{?#{E:@echo_hide_main},,${content}}`;
-  const middle = morningButton(1) + listStart
+  const middle = listStart
     + `#{W:${showWorkTab(`${listItem}#{T:window-status-format}${listEnd}`)},`
     + `${showWorkTab(`${listItem}#[list=focus]#{T:window-status-current-format}${listEnd}`)}}`
     + '#{E:@echo_chat_row_1}';
   const border = (left, right, row) => {
     const rule = showWorkTab(tabRule(left, right));
-    return morningButton(row) + listStart + `#{W:${rule},${rule}}#{E:@echo_chat_row_${row}}`;
+    return listStart + `#{W:${rule},${rule}}#{E:@echo_chat_row_${row}}`;
   };
   return [
     ...['status-style', 'menu-style', 'popup-style', 'message-style', 'message-command-style']
