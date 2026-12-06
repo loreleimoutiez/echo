@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises';
 
 const routes = new Map([
   ['/', ['./index.html', 'text/html; charset=utf-8']],
+  ['/index.html', ['./index.html', 'text/html; charset=utf-8']],
   ['/fr', ['./fr.html', 'text/html; charset=utf-8']],
+  ['/fr.html', ['./fr.html', 'text/html; charset=utf-8']],
   ['/style.css', ['./style.css', 'text/css; charset=utf-8']],
   ['/site.js', ['./site.js', 'text/javascript; charset=utf-8']],
   ['/echo.svg', ['./echo.svg', 'image/svg+xml']],

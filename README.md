@@ -17,26 +17,44 @@ talking while you work.
   Watch, or review an Echo brief before handing it to a new Codex tab.
 - **Pick up later.** Return to live tabs after closing the terminal. After a
   restart, Echo restores saved tabs and resumes Codex sessions it can identify.
-  Use the two cups in the tab bar for the morning recap and Echo tools.
+  Use the cup in the tab bar to run Daily for selected Codex sessions.
 - **Use your voice when it suits you.** With ElevenLabs configured, dictate a
   message, play a reply, or start a simulated call. You can also ask which
   Codex tab needs your attention, dictate to it, and listen to its reply.
 
+## What AWF does in Echo
+
+AWF runs Echo’s chat with the configured model. It also runs two steps
+when you ask for a report. One extracts evidence from the source you
+choose, and the other drafts a summary or handover. The source can be the
+recent messages in one Echo conversation or the latest saved final reply
+from one Codex tab. The result names its source and stays in the Echo chat.
+
+Open **Workspace → Project report**, use `/next-steps` for a handover, or run
+`/codex-report <tab number>` to use a specific Codex reply. [Report guide](docs/guide.md#draft-a-scoped-report)
+
 ## Installation
 
-The installer requires Git, Node.js 22.13 or newer, npm, tmux 3.4 or newer,
-AWF, and the Codex CLI. Run `codex login` to use Echo’s default chat model.
+On Linux, use the guided installer to check Node.js, npm, tmux, AWF and
+Codex. It asks before installing missing tools and offers to sign in to
+Codex for the default chat model.
 
 ```sh
 git clone https://github.com/loreleimoutiez/echo.git
 cd echo
-./install.sh
+./install.sh --guided
 ```
 
-The installer works without `sudo`. It adds `echo-tui` to `~/.local/bin`
+Echo installs in your user account. Some missing dependencies can require
+administrator permission. The installer adds `echo-tui` to `~/.local/bin`
 and Echo to your application menu. On the first interactive installation it
 offers a desktop shortcut. Keep the checkout in place so the launchers can
-find it. See the [installation and update guide](docs/guide.md#install-and-update).
+find it. Use `./install.sh --check` to see which optional tools are available.
+A Linux archive can also be built from the checkout. See the [installation and update guide](docs/guide.md#install-and-update).
+
+**Windows** has an experimental WSL 2 installer. Extract the archive, run
+`windows-install.ps1` from PowerShell, and open **Echo (WSL)** from Start.
+[Windows setup](docs/guide.md#try-echo-on-windows-with-wsl-2)
 
 ## Usage
 
@@ -75,8 +93,7 @@ to review saved memories or `/handoff` to draft a brief for Codex.
 | --- | --- |
 | **Workspace** or **F5** | Project chats, shells, favorite folders, system information, and open work tabs |
 | **Settings** or **F6** | Personality, memories, lorebooks, the theme presets, voice, and display options |
-| **Left cup** or **Ctrl-b**, then **Shift-m** | Morning recap in the selected native Codex tab |
-| **Cup beside Echo** or **Ctrl-b**, then **Shift-r** | Watch and the end-of-day recap saved in the selected Echo chat |
+| **Cup beside Echo** or **Ctrl-b**, then **Shift-r** | Daily for selected Codex tabs, saved in the current Echo chat |
 | **F1** | Chat shortcuts and slash commands |
 
 Open a shell in the project folder and run `codex resume` to resume a specific
@@ -101,9 +118,11 @@ Echo Remote connects your browser to the Echo workspace running on your
 Linux computer. Chat with the same Echo, send voice notes, start a call,
 browse folders, and work with the Codex tabs already open on the host.
 
-Run `echo-tui remote` in a dedicated Shell tab inside Echo. For phone access,
-[Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) is
-one way to provide a private HTTPS address. See [Echo Remote setup and
+Open **Workspace → Echo Remote** to bring up a private Tailscale HTTPS link
+and a short-lived access code. Install the web app from its options to
+pin the Echo icon to your home screen. Open a Codex tab to read a pending
+request, choose an answer, and confirm it. If the same session has another
+request, it appears in the same view. See [Echo Remote setup and
 troubleshooting](docs/guide.md#talk-with-echo-remotely).
 
 ## User guide
@@ -111,9 +130,10 @@ troubleshooting](docs/guide.md#talk-with-echo-remotely).
 - [Workspace, restoration, and shortcuts](docs/guide.md#use-the-workspace)
 - [Memory, personality, lorebooks, and PDFs](docs/guide.md#keep-and-review-memories)
 - [Watch and share context from Codex](docs/guide.md#share-context-from-a-codex-tab)
-- [Save an end-of-day recap](docs/guide.md#save-an-end-of-day-recap)
+- [Open Daily](docs/guide.md#daily)
 - [Use Codex by voice](docs/guide.md#use-codex-by-voice)
-- [Use Echo Remote with Tailscale](docs/guide.md#connect-a-phone-with-tailscale)
+- [Pair and install Echo Remote](docs/guide.md#connect-from-the-echo-workspace)
+- [Draft a scoped report](docs/guide.md#draft-a-scoped-report)
 - [Themes and display](docs/guide.md#customize-the-theme)
 
 ## Landing page preview

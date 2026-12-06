@@ -6,7 +6,7 @@ Echo is a terminal user interface (TUI) for an AWF-powered work partner and conv
 
 - [Install and update](#install-and-update)
 - [Use the workspace](#use-the-workspace)
-- [Save an end-of-day recap](#save-an-end-of-day-recap)
+- [Open Daily](#daily)
 - [Discord activity](#discord-activity)
 - [Keep and review memories](#keep-and-review-memories)
 - [Customize the theme](#customize-the-theme)
@@ -14,6 +14,7 @@ Echo is a terminal user interface (TUI) for an AWF-powered work partner and conv
 - [Attach a PDF](#attach-a-pdf)
 - [Choose a conversation model](#choose-a-conversation-model)
 - [Voice playback](#voice-playback)
+- [Draft a scoped report](#draft-a-scoped-report)
 - [Use Codex by voice](#use-codex-by-voice)
 - [Talk with Echo remotely](#talk-with-echo-remotely)
 - [Usage quotas](#usage-quotas)
@@ -23,25 +24,76 @@ Echo is a terminal user interface (TUI) for an AWF-powered work partner and conv
 
 ## Install and update
 
-On Linux, make Git, Node.js 22.13 or newer, npm, tmux 3.4 or newer, AWF, and the Codex CLI available on your shell's `PATH`. If you use nvm, select your Node version before running the installer. Run `codex login` for default chat, handoff drafting, and Codex account usage. Compatible chat can run without a Codex login.
+### Linux quick start
 
-Clone the repository and run the installer:
+Clone Echo with Git, then run the guided installer.
 
 ```sh
 git clone https://github.com/loreleimoutiez/echo.git
 cd echo
-./install.sh
+./install.sh --guided
 ```
 
-The installer works without `sudo`. It runs `npm ci` in the checkout, installs the command in `$HOME/.local/bin`, and adds **Echo** to your desktop application menu. The launcher is stored in `${XDG_DATA_HOME:-$HOME/.local/share}/applications`. It opens Echo in a terminal in your home directory and uses the tool locations found during installation, including Node installed through nvm.
+The installer checks Node.js 22.13 or newer, npm, tmux 3.4 or newer, AWF,
+and the Codex CLI. It asks before installing missing tools. System
+packages may require administrator permission. When prompted, sign in
+to Codex to use the default chat model and open Echo.
 
-On the first interactive install, Echo offers to put a shortcut on your desktop if it finds a desktop folder. Use `./install.sh --desktop` to add one later or `./install.sh --no-desktop` to skip the prompt. Some desktop environments ask you to allow launching the shortcut on first use.
+Send a first message such as “Hi Echo, what can we do together?” in
+**General**. Use **Workspace → New Echo tab** to start a conversation in
+a project folder, or **Workspace → Shell** to open a terminal there. In
+that shell you can run `codex` or `codex resume`. Read `/setup` in Echo
+to return to the first-conversation guidance.
 
-Run `echo-tui` from a project directory to start there. If `$HOME/.local/bin` is missing from your shell's `PATH`, run `"$HOME/.local/bin/echo-tui"` directly or add that directory to your shell configuration.
+### Installation options and updates
 
-Keep the source checkout at its installed location. Both the command and the desktop launcher use files there. To update, update the same checkout and rerun `./install.sh`. Rerun it after changing where your prerequisites are installed, such as when switching Node versions with nvm.
+- **From an archive.** Extract the archive to a permanent folder and run
+  `./install.sh --guided` in the extracted `echo` directory. To build an
+  archive from a Git checkout, use `bash package-echo.sh /path/to/echo.tar.gz`.
+- **With tools already installed.** Run `./install.sh --check` to check the
+  available tools or `./install.sh` to install Echo without the guided steps.
+  If you use nvm, select the Node version before running the installer.
+- **Open Echo.** Use the application menu or `~/.local/bin/echo-tui`.
+  Use `./install.sh --desktop` to add a desktop shortcut or `--no-desktop`
+  to skip the prompt. The launcher points to your extracted folder or
+  checkout, so keep that folder in place.
+- **Update Echo.** Update the same checkout and rerun `./install.sh`.
+  Reload the TUI and restart the Echo Remote tab to use the new code.
+- **Add optional services.** Run `echo-tui configure voice` or
+  `echo-tui configure openrouter` in an Echo Shell to enter keys with
+  masked input. Use `echo-tui configure codex` to restore the default
+  chat provider. Reload Echo after configuring a provider.
 
-For direct use from the source checkout, `./start.sh` and `npm start` also launch Echo after dependencies are installed.
+### Try Echo on Windows with WSL 2
+
+Windows support is experimental. Use a Windows computer that supports WSL 2.
+[Download the Echo ZIP](https://github.com/loreleimoutiez/echo/archive/refs/heads/main.zip)
+and extract it to a permanent folder. Open PowerShell in that folder and run:
+
+```powershell
+Unblock-File -LiteralPath .\windows-install.ps1, .\windows-shortcut.ps1
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\windows-install.ps1
+```
+
+1. **If WSL and Ubuntu are missing**, accept the Ubuntu installation and
+   the Windows administrator prompt. Restart if Windows asks. Open **Ubuntu**
+   from Start, finish creating your Linux user, then rerun the PowerShell
+   commands.
+2. **When Ubuntu is ready**, the script runs the guided Echo installer inside
+   WSL. It checks and offers to install the Linux tools, then offers Codex
+   sign-in. Use Ubuntu 24.04 or newer for tmux 3.4 or newer.
+3. **Open Echo (WSL)** from the Windows Start menu and send a first
+   message in General. If you use another WSL distribution, supply
+   `-Distribution` with its exact name.
+
+The commands unblock only the two Echo scripts and set the execution policy
+for the new PowerShell process. The Windows bootstrap has not been validated
+end to end on a Windows machine. [Microsoft WSL installation guide](https://learn.microsoft.com/windows/wsl/install)
+
+Verify Shell and Codex tabs, Windows clipboard paste and copy, microphone
+input, and private Remote access on the actual Windows machine before relying
+on them. Echo can use the Windows clipboard when WSL interop is available.
+Voice and Remote on Windows require separate device and network testing.
 
 ## Use the workspace
 
@@ -58,18 +110,15 @@ project again selects its existing conversation. The selected chat follows you
 across Shell and Codex tabs. Right-click a project conversation and choose
 **Close project chat** to close that conversation.
 
-### The two cups
+### Daily
 
-The cup on the **work side** asks the selected Codex tab what happened in the
-previous work session and what to start with today. The reply stays in Codex.
-Click the cup, press **Ctrl-b** then **Shift-m**, or press **F11** from the
-Echo panel. You can also type `/morning-recap`. The button is grey outside
-Codex tabs. Echo sends only when the Codex composer is empty and ready.
+Click the cup beside **Echo**, or press **Ctrl-b**, then **Shift-r**. Select
+one or more Codex tabs and choose **Run Daily**. Echo asks only those tabs
+what happened, what remains blocked, and where to resume. Each update is
+saved in the Echo conversation where you started Daily, so you and Echo
+can refer back to the same information. Use `/last-recap` to see it again.
 
-The cup beside **Echo** on the right opens **Echo tools**. Click it, or press **Ctrl-b**, then
-**Shift-r**. Choose **Watch** to share context from
-one Codex tab, or **End-of-day recap** to save updates from available Codex
-tabs in the selected Echo conversation.
+Open **Workspace → Watch** to share an excerpt or a Codex summary on demand.
 
 ### Display and work tabs
 
@@ -154,7 +203,7 @@ Press Ctrl-b, release it, then press the listed key.
 | < | Open the current work tab's action menu |
 | > | Switch or close Echo project conversations from a keyboard menu |
 | Ctrl-Left / Ctrl-Right | Widen or narrow the Echo panel by five columns and save its width |
-| Shift-m | Ask the selected Codex tab for a morning recap |
+| Shift-m | Open the Daily tab picker |
 | Shift-r | Open Echo tools |
 | Shift-q / d | Leave Echo and keep tabs running |
 | Shift-x | Stop Echo and all its tabs after confirmation |
@@ -204,17 +253,6 @@ lorebooks, and native Codex sessions. Open Echo tabs keep their directories and
 clear cached transcripts and reply playback. Replies still in progress when
 the reset runs cannot restore deleted conversations.
 
-### Save an end-of-day recap
-
-Before leaving for the day, choose **Echo tools → End-of-day recap**. Echo
-asks each ready Codex tab for a short update covering the day's work, blockers,
-and next steps. It skips tabs whose composer is busy or contains a draft.
-Keep Echo open until it saves the recap and lists any tabs it could not reach.
-
-Echo saves the dated recap in the chat where you requested it, along with
-each tab's reply. Use the same Echo chat the next day. Ask “Where did we
-leave off yesterday?” or run `/last-recap` to read the last saved handover.
-
 ### Discord activity
 
 To show Echo activity on your Discord profile, create an application named
@@ -251,7 +289,7 @@ when you are at the bottom of the transcript. Ask for the current date or time i
 | F6 or `/settings` | Open Echo Settings |
 | F7 / F8 | Play, pause, or resume voice / stop voice playback |
 | F9 / F10 | Select the previous or next Echo conversation |
-| F11 | Ask the current Codex tab for a morning recap |
+| F11 | Open the Daily tab picker |
 | F12 | Enter or leave keyboard selection in the chat transcript |
 | ← / →, Home / End | Move within the composer |
 | F2 or `/mic` | Start or stop a recording, or end the listening turn during a call |
@@ -261,9 +299,15 @@ when you are at the bottom of the transcript. Ask for the current date or time i
 | Ctrl-C | Cancel active voice activity or an active reply, or close an idle project chat |
 | `/quit` | Close the selected Echo project chat. General stays open. |
 
-In a Shell tab, drag over text and release the mouse. tmux copies the
-selection to its buffer and Echo sends it to the desktop clipboard when
-available. The selection highlight clears after the copy.
+In a Shell tab, drag over text and release the mouse. The selection stays
+highlighted. Right-click and choose **Copy**, or press **C** while the menu
+is open. **Paste** reads the desktop clipboard when available and uses the
+tmux buffer if no clipboard command is available. **Esc** cancels the
+selection. Native Codex tabs keep their own mouse controls.
+
+To close a work tab, right-click its title and choose **Close tab**, or press
+**Ctrl-b** then **&**. The centered confirmation explains that closing the
+tab stops its processes. Choose **Keep tab open** or press **Esc** to cancel.
 
 Paste text using your terminal's paste shortcut, often **Ctrl-Shift-V** on
 Linux. In Echo's tmux workspace, **Ctrl-b**, then **]**, pastes the tmux
@@ -522,6 +566,24 @@ percentage remaining in the subscription allowance reported for your API key.
 Echo refreshes it every five minutes and on `/quota`. If the key cannot read
 subscription details, the indicator shows that the quota is unavailable.
 
+## Draft a scoped report
+
+Open the Echo conversation you want to summarize, then choose
+**Workspace → Project report** or **Options → Project report** in Remote.
+Use `/project-report [focus]` for a summary or `/next-steps [focus]` for
+a handover. The source is the recent completed messages in that one Echo
+conversation.
+
+To use one Codex session, run `/codex-report <tab number> [focus]` in the
+Echo conversation where you want the report saved. In Remote, open the
+Codex tab and choose **Report on this reply** to prepare the request. Its
+source is the latest saved final answer from that Codex session. Remote
+opens the matching Echo project chat if it is open, otherwise General.
+
+AWF extracts evidence and drafts the report in two steps. The report
+identifies its source. It only uses the scoped excerpt and stays in the
+chosen Echo conversation.
+
 ## Hand off a brief to Codex
 
 Use `/handoff [focus]` to ask Echo to draft a Codex brief from the current conversation, product vision, and relevant project context. Echo previews the brief and its target directory, which defaults to the current chat project. Drafts live in the open chat and stay out of its transcript, summary, and memory proposals.
@@ -550,12 +612,32 @@ other context for Echo's own opinion.
 
 ## Talk with Echo remotely
 
-Echo Remote is opt-in. The browser connects to the General conversation
-on your Echo computer. It shares General's personality, history, memories,
-lorebooks, and configured chat provider. You can also listen to native Codex
-session status and saved final answers.
+Echo Remote connects a browser or installed web app to the workspace on your
+computer. It starts in General. Use **Open tabs** to switch to a project
+conversation, inspect a shell, or work with a native Codex session.
 
-### Start Echo Remote on the host
+### Connect from the Echo workspace
+
+Open **Workspace → Echo Remote** with the mouse or use **F5**, the arrow
+keys and **Enter**. Echo starts a loopback listener and opens a terminal tab
+with a private Tailscale HTTPS link. Install Tailscale and sign both devices
+into the same tailnet first. If Tailscale prints a consent link, open it and
+follow the prompts for HTTPS. If Serve denies access, Echo asks whether to
+make your Linux account a Tailscale operator and retries after the system
+administrator prompt succeeds. Operator permission applies to Tailscale on
+this machine. Echo uses port 443 when available and falls back to 8443 if
+the default port already has a Tailscale route. Use the exact HTTPS address
+shown in the tab.
+
+Open the link on the phone, or scan the QR code if `qrencode` is installed
+on the host. Enter the ten-minute access code shown once the private link
+is ready. The host confirms when the browser accepts its session cookie. Use **Remember
+this device** to keep access for up to 30 days. Close the Echo Remote tab to
+stop the private listener and proxy, or choose **Workspace → Revoke Remote
+access** to invalidate all paired devices and the outstanding access code.
+After revoking access, restart the Echo Remote tab to generate a new code.
+
+### Test the local listener manually
 
 1. Open Echo on Linux. In a dedicated **Shell** tab inside Echo, run
    `echo-tui remote`. Leave the tab running and keep the computer awake.
@@ -564,7 +646,10 @@ session status and saved final answers.
    Tailscale. If port 4174 is already in use, run `echo-tui remote 4175` and
    substitute port 4175 in the addresses and commands below.
 
-### Connect a phone with Tailscale
+### Connect a phone with Tailscale manually
+
+Use these steps if you chose to start the listener from a shell. The
+**Workspace → Echo Remote** setup above configures Serve for you.
 
 1. [Install Tailscale on the Linux host](https://tailscale.com/docs/install/linux)
    and on the phone. Sign in on both devices and verify that both appear in
@@ -601,19 +686,46 @@ for this setup and leave public sharing disabled.
   code printed by Echo Remote. A browser already signed in with **Remember
   this device** can stay connected across restarts.
 
-**Open tabs** lists General, Echo project chats, Shells and Codex tabs already
-open in that workspace. The visible page checks for updates every five seconds.
-Use **Actualiser** to check immediately. A working
-indicator identifies Codex sessions running a turn. The page uses the current
-Echo theme and automatically updates it while the page is open. Select a Codex tab, then
-**Read Codex reply** to show and hear its latest answer. Responses scroll
-inside the conversation panel so call controls stay visible. The text composer
-sends a silent reply to General. Press **Enter** to send or **Shift+Enter**
-for a new line. The conversation panel opens with the latest 30 messages.
+### Respond to a Codex request
 
-To put Echo on your phone’s home screen, open the HTTPS page in the browser
-and use its install or add-to-home-screen action. The shortcut uses the Echo
-icon and opens at the same private address.
+Open a Codex tab marked as waiting in **Open tabs** to see its active
+request, project directory and supported choices. Select a choice and use
+**Confirm** to send it. Echo checks that the session and displayed request
+still match before sending the choice. Stay in **Requests** to see subsequent
+requests from the same session as they appear. Each requires its own
+confirmation. In a call, you can ask which sessions
+need attention, ask Echo to read a named session’s request, and choose a
+displayed option by number. Confirm or cancel before Echo sends it. Menus
+that Echo cannot verify, such as forms that need free text, remain readable
+when the request is recognized.
+
+### Follow the workspace
+
+**Open tabs** lists General, Echo project chats, Shells and Codex tabs already
+open in the workspace. The page checks for updates every five seconds. Use
+**Refresh** to check immediately. Activity indicators cover Codex turns and
+foreground Shell commands. Open a Shell or Codex tab to see its actions.
+While the terminal is idle, choose **Recent lines** to show up to six
+visible lines without sending input or interrupting the terminal.
+
+The label above the composer shows the current destination. Select **General**
+or a project chat to open its Echo history and send a message there. Select
+a **Codex** tab to draft a message for that session, read its latest answer,
+or review a waiting request. A Codex draft goes to the terminal only after
+confirmation and when the session is ready. Select a **Shell** to see its
+folder and status. Choose **Talk to Echo** to open the matching project
+chat if it exists, or General. Use **General** above the composer to return
+at any time.
+
+The transcript scrolls above the composer. Press **Enter** to submit or
+**Shift+Enter** for a new line. An Echo history opens with its latest 30 messages.
+
+To install Echo Remote, open its private HTTPS address and choose
+**Options → Install Echo Remote**. On a browser that supports an install
+prompt, use that prompt. On an iPhone, use **Share → Add to Home Screen**.
+The app shortcut uses the Echo icon and the same private address. If the
+host is offline, the shortcut shows a reconnect page. Conversations,
+terminal output, and pairing codes are never cached by the app.
 
 Echo Remote uses the same local knowledge as the TUI. When a question
 matches a known topic, both interfaces can include memories or lorebook
@@ -741,12 +853,11 @@ microphone capture at startup and replaces the prerecorded greeting. Say
   only when Echo recognizes a ready composer. If Codex is working when you
   confirm dictation, Echo keeps the message. Confirm again when ready.
 - Say **Request a Watch summary**, **Read Watch summary**, or **Attach Watch
-  summary** with the relevant Codex tab selected. Say **End-of-day recap** to
-  collect recaps from available Codex tabs.
+  summary** with the relevant Codex tab selected. Say **Daily** with a Codex tab selected to save its update in Echo.
 - Say **List settings**, **Read voice settings**, **Set volume to 150 percent**,
   **Change theme to Graphite**, or **Hide usage quotas**.
 - Say **Run** followed by a supported Echo command and its arguments, without
   the slash. Examples include **Run memory**, **Run memory-mode review**,
   **Run persona-import /path/to/persona.json**, **Run lorebooks**, **Run documents**,
-  **Run discord off**, and **Run morning-recap**. Echo reads the result and asks
+  **Run discord off**, and **Run daily**. Echo reads the result and asks
   for confirmation before removing saved material or resetting conversations.
