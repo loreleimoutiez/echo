@@ -6,6 +6,8 @@ const routes = new Map([
   ['/index.html', ['./index.html', 'text/html; charset=utf-8']],
   ['/fr', ['./fr.html', 'text/html; charset=utf-8']],
   ['/fr.html', ['./fr.html', 'text/html; charset=utf-8']],
+  ['/guide.html', ['./guide.html', 'text/html; charset=utf-8']],
+  ['/guide-fr.html', ['./guide-fr.html', 'text/html; charset=utf-8']],
   ['/style.css', ['./style.css', 'text/css; charset=utf-8']],
   ['/site.js', ['./site.js', 'text/javascript; charset=utf-8']],
   ['/echo.svg', ['./echo.svg', 'image/svg+xml']],
@@ -23,11 +25,9 @@ createServer(async (request, response) => {
   try {
     const [file, type] = route;
     const body = await readFile(new URL(file, import.meta.url));
-    response.writeHead(200, {
-      'Content-Type': type,
-      'Content-Length': body.length,
-      'X-Content-Type-Options': 'nosniff',
-    }).end(request.method === 'HEAD' ? undefined : body);
+    const headers = { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff' };
+    response.writeHead(200, { ...headers, 'Content-Length': body.length })
+      .end(request.method === 'HEAD' ? undefined : body);
   } catch {
     response.writeHead(500).end();
   }
