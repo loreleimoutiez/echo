@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { codexActivity, codexComposerReady, codexNeedsInput, createCodexVoice, lastCodexReply } from '../src/codex-voice.mjs';
+import { codexActivity, codexComposerReady, codexNeedsInput, createCodexVoice, lastCodexReply, readCodexPrompt } from '../src/codex-voice.mjs';
 
 test('voice opens the matching favorite, previews a dictated message, confirms and reads from that specific tab', async () => {
   const tab = { id: '@2', pane: '%4', name: 'Codex', directory: '/work/Echo' };
@@ -130,5 +130,18 @@ test('Codex attention recognizes network, terminal and numbered question prompts
   for (const [heading, controls, kind] of cases) {
     assert.equal(codexNeedsInput(heading + '\n' + controls), kind);
     assert.equal(codexNeedsInput(heading + '\n\n› \n? for shortcuts'), undefined);
+  }
+});
+
+test('Remote can act on verified Codex menus with an arrow-key footer or long command', () => {
+  for (const footer of ['↵ to confirm | esc to cancel', 'Enter (↵) to confirm | esc to cancel']) {
+    const screen = 'Would you like to run the following command?\n' +
+      'npm test -- ' + 'path/to/test '.repeat(180) +
+      '\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n' + footer;
+    const tmux = args => args[0] === 'capture-pane' ? screen : '0';
+    const prompt = readCodexPrompt(tmux, '%4');
+    assert.equal(prompt.text, screen);
+    assert.deepEqual(prompt.options.map(({ number, selected }) => [number, selected]), [[1, true], [2, false]]);
+    assert.equal(readCodexPrompt(args => args[0] === 'capture-pane' ? screen : '1', '%4').options, undefined);
   }
 });

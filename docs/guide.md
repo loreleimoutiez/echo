@@ -187,7 +187,8 @@ identify active conversations from the native Codex process. If a session has
 yet to be saved by Codex or Echo cannot identify it, the tab opens the Codex
 resume picker under a generic Codex title. Echo applies a saved custom title
 only when it can resume the matching session ID. Echo periodically saves tab
-metadata to its data directory.
+metadata to its data directory and keeps the last identified session ID when
+the same Codex process temporarily stops exposing its session descriptor.
 
 Press Ctrl-b, release it, then press the listed key.
 
@@ -259,9 +260,16 @@ To show Echo activity on your Discord profile, create an application named
 Echo in the [Discord Developer Portal](https://discord.com/developers/applications).
 Set its application ID as `ECHO_DISCORD_APPLICATION_ID` in `.env.local`,
 then run `/reload`. Choose **Settings → Discord activity → Working with Echo**
-or its **Lo-fi** variant. Activity starts disabled and requires the Discord
-desktop client and its activity sharing setting. Echo sends only the selected
-status text and clears it when you leave the workspace interface.
+or its **Lo-fi** variant. Discord activity sharing must be enabled.
+
+For Discord in a browser, enable **WebRichPresence (arRPC)** in Vencord once.
+Echo uses an existing local Discord RPC service or starts arRPC in the
+background with `npx` if no service is available. The first launch may need
+network access to download arRPC. If Discord Web was already open, use
+**Retry** in Vencord or reload Discord once Echo has started the bridge.
+Echo clears the activity when you switch it off or leave the workspace and
+stops any bridge it started. The status contains generic text, with no
+project names, paths, or conversation content.
 
 ### Echo chat controls
 

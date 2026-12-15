@@ -25,7 +25,7 @@ import { prepareWatchSummary, readWatchSummary } from './watch-summary.mjs';
 import { copyToDesktop } from './clipboard.mjs';
 import { Audio } from './audio.mjs';
 import { isOpenRouter, readOpenRouterQuota } from './openrouter-quota.mjs';
-import { createDiscordActivity, validDiscordId } from './discord-activity.mjs';
+import { createDiscordActivity, startDiscordBridge, validDiscordId } from './discord-activity.mjs';
 import { createPresence } from './presence.mjs';
 import { DEFAULT_IDENTITY, DEFAULT_PROFILE, DEFAULT_VOICE_ID, Store } from './store.mjs';
 
@@ -1267,6 +1267,9 @@ export async function chat({ welcome = false, project = false } = {}) {
           discord?.refresh();
         }
         print(`Discord activity: ${store.get('discordActivity') || 'off'}.`);
+        if (['work', 'lofi'].includes(store.get('discordActivity'))) {
+          print(discord?.status() ?? 'Discord RPC status is available in General.');
+        }
         break;
       case 'volume':
         if (value) {
@@ -1632,6 +1635,7 @@ export async function chat({ welcome = false, project = false } = {}) {
   const discord = sharedDock ? createDiscordActivity({
     applicationId: process.env.ECHO_DISCORD_APPLICATION_ID,
     mode: () => store.get('discordActivity'),
+    startBridge: startDiscordBridge,
     visible: () => {
       try { return Boolean(tmux(['list-clients', '-t', 'echo:', '-F', '#{client_name}']).trim()); }
       catch { return false; }

@@ -1080,3 +1080,67 @@ finally:
   if (result.error?.code === 'ENOENT') return t.skip('python3 is unavailable.');
   assert.equal(result.status, 0, result.stderr || result.error);
 });
+
+test('workspace resumes the exact Codex thread after its session descriptor closes', t => {
+  const { cwd, env, stub } = fixture(t);
+  const tmux = (...args) => spawnSync('tmux', ['-L', 'restore-test', ...args], {
+    env: { ...env, TMUX_TMPDIR: cwd }, encoding: 'utf8',
+  });
+  if (tmux('-V').error?.code === 'ENOENT') return t.skip('tmux is unavailable.');
+  t.after(() => tmux('kill-server'));
+  // captureWorkspace uses the inherited tmux socket directory.
+  const snapshot = path.join(cwd, 'workspace.json');
+  const id = '87654321-1234-1234-1234-123456789abc';
+  mkdirSync(path.join(cwd, 'thread-writer-locks'));
+  stub('codex', `
+const fs = require('node:fs');
+process.title = 'codex';
+if (process.argv[2] !== 'resume') {
+  const lock = fs.openSync('thread-writer-locks/${id}.lock', 'a');
+  const timer = setInterval(() => {
+    if (!fs.existsSync('release')) return;
+    fs.closeSync(lock);
+    fs.writeFileSync('released', '');
+    clearInterval(timer);
+  }, 20);
+}
+setInterval(() => {}, 1000);
+`);
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+import { spawnSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { existsSync, writeFileSync } from 'node:fs';
+import { captureWorkspace, restoreWorkspace, savedWorkspace } from ${JSON.stringify(new URL('../src/workspace-restore.mjs', import.meta.url).href)};
+const file = ${JSON.stringify(snapshot)};
+const id = ${JSON.stringify(id)};
+const tmux = (...args) => {
+  const result = spawnSync('tmux', ['-L', 'restore-test', ...args], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim();
+};
+const serverPid = () => tmux('display-message', '-p', '-t', 'echo:', '#{pid}');
+const save = () => {
+  assert.ok(captureWorkspace('restore-test', 'unused', file, serverPid()));
+  return savedWorkspace(file);
+};
+const waitFor = async (condition, message) => {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if (condition()) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail(message);
+};
+tmux('new-session', '-d', '-s', 'echo', '-n', 'Echo');
+tmux('new-window', '-d', '-t', 'echo:1', '-n', 'CI', '-c', process.cwd(), 'codex');
+await waitFor(() => save().tabs.some(tab => tab.id === id), 'Exact thread was never recorded');
+writeFileSync('release', '');
+await waitFor(() => existsSync('released'), 'Codex did not release the session descriptor');
+const saved = save();
+assert.equal(saved.tabs.find(tab => tab.name === 'CI')?.id, id);
+tmux('kill-server');
+tmux('new-session', '-d', '-s', 'echo', '-n', 'Echo');
+restoreWorkspace('restore-test', { ...saved, tabs: saved.tabs.filter(tab => tab.name === 'CI') }, 0);
+assert.match(tmux('list-panes', '-t', 'echo:1', '-F', '#{pane_start_command}'), new RegExp('codex resume ' + id));
+`], { cwd, env: { ...env, TMUX_TMPDIR: cwd }, encoding: 'utf8', timeout: 10000 });
+  assert.equal(result.status, 0, result.stderr || result.error);
+});

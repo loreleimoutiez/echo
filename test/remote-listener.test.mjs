@@ -347,7 +347,7 @@ test('remote Codex commands wait for a ready original session and require fresh 
   const getPrompt = async () => (await (await fetch(endpoint + 'prompt', {
     headers: { Authorization: 'Bearer test-secret' },
   })).json()).prompt;
-  screen = 'Allow the example MCP server to run tool "remember"?\n› 1. Allow\n  2. Allow for this session\n  4. Cancel\nenter to submit | esc to cancel';
+  screen = 'Allow the example MCP server to run tool "remember"?\n› 1. Allow\n  2. Allow for this session\n  4. Cancel\n↵ to submit | esc to cancel';
   const menu = await getPrompt();
   assert.deepEqual(menu.options.map(item => item.number), [1, 2, 4]);
   const cancel = await reply('decision', { choice: '4:' + menu.signature });

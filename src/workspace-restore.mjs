@@ -50,26 +50,29 @@ export function codexProcess(pid) {
     const command = path.basename(args[0]);
     if (command === 'codex' || (command === 'node' && path.basename(args[1] || '') === 'codex')) {
       processPid ??= current;
-      const ids = new Set();
+      const locks = new Set();
       const rollouts = new Map();
       try {
         for (const fd of readdirSync(`/proc/${current}/fd`)) {
           try {
             const file = readlinkSync(`/proc/${current}/fd/${fd}`);
+            const lock = writerLockId.exec(file)?.[1];
+            if (lock) {
+              locks.add(lock.toLowerCase());
+              continue;
+            }
             const rollout = rolloutId.exec(file)?.[1];
             if (rollout) {
               const flags = /^flags:\s+([0-7]+)/m.exec(procFile(`/proc/${current}/fdinfo/${fd}`))?.[1];
-              if (!flags || (Number.parseInt(flags, 8) & 3) === 0) continue;
+              if (flags && (Number.parseInt(flags, 8) & 3) !== 0) rollouts.set(rollout.toLowerCase(), file);
             }
-            const id = rollout ?? writerLockId.exec(file)?.[1];
-            if (rollout) rollouts.set(rollout, file);
-            if (id) ids.add(id);
           } catch { /* Codex may close this descriptor while we read it. */ }
         }
       } catch { /* The process may exit during discovery. */ }
+      const ids = new Set([...rollouts.keys(), ...locks]);
       if (ids.size === 1) {
         const [id] = ids;
-        return { detected: true, processPid: current, id, rollout: rollouts.get(id) };
+        return { detected: true, processPid: current, id, rollout: rollouts.get(id), observed: true };
       }
       const resume = args.indexOf('resume');
       if (resume >= 0) {
@@ -127,8 +130,12 @@ export function restoreWorkspace(socket, saved, mainIndex) {
 
 export function captureWorkspace(socket, dock, file, serverPid) {
   const result = tmux(socket, ['list-panes', '-s', '-t', 'echo:', '-F',
-    '#{pid}\t#{window_index}\t#{window_active}\t#{pane_pid}\t#{pane_current_command}\t#{pane_start_command}\t#{window_name}\t#{@echo_tab_outline}\t#{pane_current_path}']);
+    '#{pid}\t#{window_index}\t#{window_active}\t#{pane_pid}\t#{pane_current_command}\t#{pane_start_command}\t#{window_name}\t#{@echo_tab_outline}\t#{pane_id}\t#{pane_current_path}']);
   if (result.status !== 0 || !result.stdout.startsWith(serverPid + '\t')) return false;
+  const previous = savedWorkspace(file);
+  const previousIds = new Map(previous.serverPid === serverPid
+    ? previous.tabs.filter(tab => tab?.sessionProcess && sessionId.test(tab.id ?? '')).map(tab => [tab.sessionProcess, tab.id])
+    : []);
   const entries = new Map();
   let active;
   let mainDirectory;
@@ -136,7 +143,7 @@ export function captureWorkspace(socket, dock, file, serverPid) {
   let mainName;
   let mainOutline;
   for (const line of result.stdout.trimEnd().split('\n')) {
-    const [, indexText, selected, pid, command, start, name, outline, ...directoryParts] = line.split('\t');
+    const [, indexText, selected, pid, command, start, name, outline, pane, ...directoryParts] = line.split('\t');
     if (!/^\d+$/.test(pid ?? '') || start.includes('echo-tui remote --tailscale')) continue;
     const index = Number(indexText);
     const directory = directoryParts.join('\t');
@@ -154,8 +161,12 @@ export function captureWorkspace(socket, dock, file, serverPid) {
     const codex = codexProcess(pid);
     const mode = codex.detected || command === 'codex' || /^env -u ECHO_CHAT_API_KEY codex(?: |$)/.test(start)
       ? 'codex' : start.includes('echo-tui _chat') ? 'assistant' : 'shell';
-    const explicit = new RegExp(`\\bcodex resume (${uuid})(?: |$)`, 'i').exec(start)?.[1];
-    entries.set(index, { index, mode, name, directory, id: codex.id ?? explicit, outline: outline || undefined });
+    const explicit = codexResumeId(start);
+    const stat = codex.processPid ? procFile(`/proc/${codex.processPid}/stat`) : '';
+    const started = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    const sessionProcess = started && /^%\d+$/.test(pane) ? `${pane}:${codex.processPid}:${started}` : undefined;
+    const id = codex.observed ? codex.id : previousIds.get(sessionProcess) ?? codex.id ?? explicit;
+    entries.set(index, { index, mode, name, directory, id, sessionProcess, outline: outline || undefined });
   }
   let chatDirectories;
   let activeChatDirectory;
@@ -165,10 +176,10 @@ export function captureWorkspace(socket, dock, file, serverPid) {
     chatDirectories = tabs.filter(tab => tab.project).map(tab => tab.directory);
     activeChatDirectory = tabs.find(tab => tab.project && tab.active)?.directory;
   }
-  const snapshot = JSON.stringify({ version: 1, mainDirectory, mainIndex, mainName, mainOutline, active,
+  const snapshot = JSON.stringify({ version: 1, serverPid, mainDirectory, mainIndex, mainName, mainOutline, active,
     tabs: [...entries.values()], chatDirectories, activeChatDirectory });
   try {
-    if (existsSync(file) && readFileSync(file, 'utf8') === snapshot) return true;
+    if (existsSync(file) && JSON.stringify(previous) === snapshot) return true;
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const temporary = file + '.' + process.pid + '.tmp';
     writeFileSync(temporary, snapshot, { mode: 0o600 });

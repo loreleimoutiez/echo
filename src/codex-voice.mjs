@@ -76,6 +76,7 @@ export function readCodexApproval(tmux, pane) {
 const approvalHeading = /(?:Would you like to (?:run the following command|make the following edits|grant these permissions|send input to (?:(?:the existing )?terminal))|Do you want to approve network access to|Allow the .+? MCP server to run tool|Codex cannot display this form from)/i;
 const planHeading = /\bImplement this plan\?/i;
 const numberedQuestion = /(?:^|\s)Question\s+\d+\s*\/\s*\d+\b/i;
+const menuSubmit = /(?:\b(?:enter|return)\b|↵)(?:\s*\([^)]*\))?\s+to\s+(?:submit|confirm|select)\b/i;
 
 export function readCodexPrompt(tmux, pane) {
   const screen = tmux(['capture-pane', '-p', '-J', '-t', pane, '-S', '-24']);
@@ -85,11 +86,12 @@ export function readCodexPrompt(tmux, pane) {
   const heading = lines.findLastIndex(line =>
     kind === 'approval' ? approvalHeading.test(line) : numberedQuestion.test(line) || planHeading.test(line));
   const screenPrompt = lines.slice(heading >= 0 ? heading : -12).join('\n').trim();
-  const result = { kind, text: screenPrompt.slice(0, 1800).toWellFormed() };
-  const footer = lines.slice(-4).join(' ');
+  const promptLimit = 12_000;
+  const result = { kind, text: screenPrompt.slice(0, promptLimit).toWellFormed() };
+  const footer = lines.slice(-6).join(' ');
   // Only submit single menus whose selection and Enter behavior are visible.
-  if (heading < 0 || screenPrompt.length > 1800
-      || !/\b(?:enter|return) to (?:submit|confirm|select)\b/i.test(footer)
+  if (heading < 0 || screenPrompt.length > promptLimit
+      || !menuSubmit.test(footer)
       || /submit all|navigate fields|add details/i.test(footer)) return result;
   const options = lines.slice(heading + 1).flatMap(line => {
     const option = /^\s*([›❯])?\s*(\d{1,2})[.)]\s+(.+?)\s*$/.exec(line);
@@ -121,7 +123,7 @@ export function codexNeedsInput(screen) {
   const screenText = lines.join(' ');
   const approval = approvalHeading.test(screenText);
   const options = lines.some(line => /^(?:[›❯]\s*)?\d+[.)]\s+(?:Yes|Allow|Approve|No|Deny|Reject|Accept|Decline)\b/i.test(line));
-  const confirm = /(?:enter|return|↵)(?:\s*\([^)]*\))?\s+to\s+(?:confirm|submit|select)|(?:esc|escape)\s+to\s+(?:cancel|deny)/i.test(footer);
+  const confirm = menuSubmit.test(footer) || /(?:esc|escape)\s+to\s+(?:cancel|deny)/i.test(footer);
   const approvalChoice = /yes, (?:just this once|grant these permissions|and (?:allow|don.t ask again))/i.test(screenText);
   const questionnaire = /\bto (?:submit(?: all| answer)?|navigate (?:fields|questions)|choose an answer)\b/i.test(footer)
     && (numberedQuestion.test(screenText)

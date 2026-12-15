@@ -699,20 +699,6 @@ async function showSessions(turn, speak = true, background = false) {
   workspaceTabs = tabs;
   const rows = visibleSessions = tabs.filter(row => row.kind === 'codex');
   if (changed || !background) renderTabs();
-  if (background && activeTarget?.kind === 'codex' && nativeView === 'request'
-      && !workspace.classList.contains('show-tabs') && !workspace.classList.contains('show-directory')) {
-    const row = currentNativeTab();
-    if (row && needsAttention(row)) await refreshNativeRequest(row.pane, turn);
-    else if (!pendingDraft) {
-      const wasSubmitted = submittedRequest?.pane === activeTarget.pane;
-      if (wasSubmitted) submittedRequest = undefined;
-      if (offeredPrompt?.pane === activeTarget.pane || (wasSubmitted && row?.state === 'ready')) {
-        showReply(row?.state === 'working'
-          ? local('Codex travaille. La prochaine demande s’affichera ici.', 'Codex is working. Its next request will appear here.')
-          : local('Aucune demande en attente.', 'No request is waiting.'), activeTarget.name);
-      }
-    }
-  }
   if (speak) announce(rows.length ? rows.map(row =>
     row.index + '. ' + row.name + ', ' + local(...(labels[row.state] ?? labels.unavailable))).join('. ')
     : local('Aucune session Codex ouverte.', 'No open Codex sessions.'), turn, 'Codex sessions');
@@ -836,6 +822,12 @@ function renderRequestCard({ title, name, directory, request, exactText, options
       list.append(row);
     }
     card.append(list);
+  } else if (!selection) {
+    const hint = document.createElement('p');
+    hint.className = 'request-selection';
+    hint.textContent = local('Les choix de cette demande ne sont pas vérifiables à distance. Réponds dans Codex.',
+      'Echo cannot verify the choices for this request remotely. Respond in Codex.');
+    card.append(hint);
   }
   if (exactText && exactText !== request) {
     const disclosure = document.createElement('details');
@@ -856,7 +848,8 @@ function requestWithoutChoices(text) {
   return firstOption > 0 ? lines.slice(0, firstOption).join('\n').trimEnd() : text;
 }
 
-const promptTextKey = text => String(text ?? '').split('\n').map(line => line.trimEnd()).join('\n').trim();
+const promptTextKey = text => String(text ?? '').split('\n')
+  .map(line => line.trimEnd().replace(/^\s*(?:[›❯]\s*)?(?=\d+[.)]\s)/, '')).join('\n').trim();
 
 function showNativeRequest(prompt, pane, turn, sayAloud) {
   selectSession(pane);
@@ -888,23 +881,34 @@ async function showCodexPrompt(pane, turn) {
     else announce(message, turn);
     return;
   }
+  if (submittedRequest?.pane === pane) submittedRequest = undefined;
   showNativeRequest(prompt, pane, turn, true);
 }
 
+function viewingNativeRequests(pane) {
+  return activeTarget?.kind === 'codex' && activeTarget.pane === pane && nativeView === 'request'
+    && !workspace.hidden && !document.hidden
+    && !workspace.classList.contains('show-tabs') && !workspace.classList.contains('show-directory');
+}
+
 async function refreshNativeRequest(pane, turn) {
-  if (refreshingRequest || pendingDraft || request || activeTarget?.pane !== pane || nativeView !== 'request') return;
+  if (refreshingRequest || pendingDraft || request || !viewingNativeRequests(pane)) return;
   refreshingRequest = true;
   try {
     const { prompt } = await api('/api/codex/' + pane.slice(1) + '/prompt', undefined, undefined, true);
-    if (turn !== generation || pendingDraft || request || activeTarget?.pane !== pane || nativeView !== 'request'
-      || workspace.classList.contains('show-tabs') || workspace.classList.contains('show-directory')) return;
+    if (turn !== generation || pendingDraft || request || !viewingNativeRequests(pane)) return;
     if (!prompt) {
-      if (submittedRequest?.pane === pane) submittedRequest = undefined;
+      const wasSubmitted = submittedRequest?.pane === pane;
+      if (wasSubmitted) submittedRequest = undefined;
+      if (wasSubmitted || offeredPrompt?.pane === pane) {
+        showReply(local('Aucune demande en attente pour le moment.', 'No request is waiting right now.'), activeTarget.name);
+      }
       return;
     }
     if (isSubmittedRequest(pane, prompt)
       || (offeredPrompt?.pane === pane && offeredPrompt.signature === prompt.signature
         && promptTextKey(offeredPrompt.text) === promptTextKey(prompt.text))) return;
+    if (submittedRequest?.pane === pane) submittedRequest = undefined;
     showNativeRequest(prompt, pane, turn, listening);
   } finally {
     refreshingRequest = false;
@@ -1445,6 +1449,14 @@ async function loadQuotas() {
 }
 quotaPanel.addEventListener('toggle', () => { if (quotaPanel.open) void loadQuotas(); });
 language.addEventListener('change', () => { if (quotaPanel.open) void loadQuotas(); });
+
+// A second approval can appear without an observable change in the tab inventory.
+window.setInterval?.(() => {
+  const pane = activeTarget?.pane;
+  if (pane && viewingNativeRequests(pane)) {
+    void refreshNativeRequest(pane, generation).catch(() => {});
+  }
+}, 1500);
 
 let pollingTabs = false;
 window.setInterval?.(async () => {
