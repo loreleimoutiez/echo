@@ -48,9 +48,15 @@ test('Discord activity sends only selected text and clears it when Echo detaches
     rmSync(directory, { recursive: true, force: true });
   });
   let visible = true;
+  let shareIssues = false;
+  let issueReads = 0;
   const id = '123456789012345678';
   const client = createDiscordActivity({ applicationId: id, mode: () => 'lofi', visible: () => visible,
-    sockets: () => [file], interval: 20, startBridge: () => assert.fail('IPC is already available') });
+    sockets: () => [file], interval: 20, startBridge: () => assert.fail('IPC is already available'),
+    shareIssues: () => shareIssues, loadIssues: async () => {
+      issueReads++;
+      return [123, 123, 456, 'private/repo#789', -1];
+    } });
   t.after(() => client.close());
 
   const deadline = Date.now() + 1200;
@@ -58,7 +64,21 @@ test('Discord activity sends only selected text and clears it when Echo detaches
     await new Promise(resolve => setTimeout(resolve, 10));
   }
   assert.deepEqual(handshake, [{ v: 1, client_id: id }]);
-  assert.deepEqual(activity, [{ details: 'Travaille avec Echo', state: 'Écoute du lo-fi en travaillant', instance: false }]);
+  assert.deepEqual(activity, [{ details: 'Travaille', state: 'Écoute du lo-fi en travaillant', instance: false }]);
+  assert.equal(issueReads, 0);
+  shareIssues = true;
+  client.refresh();
+  while (activity.length < 2 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(issueReads, 1);
+  assert.equal(activity.at(-1).details, 'Travaille · #123 #456');
+  shareIssues = false;
+  client.refresh();
+  while (activity.length < 3 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(activity.at(-1).details, 'Travaille');
   visible = false;
   client.refresh();
   await disconnectedPromise;

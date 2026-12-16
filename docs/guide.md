@@ -271,6 +271,14 @@ Echo clears the activity when you switch it off or leave the workspace and
 stops any bridge it started. The status contains generic text, with no
 project names, paths, or conversation content.
 
+**Settings → Discord activity → Share assigned issue numbers** adds up to
+five numbers from open GitHub issues assigned to your signed-in `gh` account
+in the AWF CLI, Tower, ZPM, Ztick, and Airlock Vault repositories.
+Issues with no linked pull request are eligible. Echo skips issues with a
+closed or merged pull request linked in GitHub. It checks the 50 most recently
+updated assigned issues about once a minute while publishing activity. Issue details and repository names stay
+private. Use **Hide assigned issue numbers** to remove them from Discord.
+
 ### Echo chat controls
 
 If a chat request fails, click **Retry** or type `/retry` to send it again.

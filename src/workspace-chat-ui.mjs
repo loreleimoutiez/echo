@@ -102,6 +102,8 @@ const settingsMenus = {
     ['View current activity', 'discord'],
     ['Working with Echo', 'discord', undefined, 'work'],
     ['Working with Echo · Lo-fi', 'discord', undefined, 'lofi'],
+    ['Share assigned issue numbers', 'discord-issues', undefined, 'on'],
+    ['Hide assigned issue numbers', 'discord-issues', undefined, 'off'],
     ['Turn off activity', 'discord', undefined, 'off'],
   ],
   Theme: [

@@ -1271,6 +1271,13 @@ export async function chat({ welcome = false, project = false } = {}) {
           print(discord?.status() ?? 'Discord RPC status is available in General.');
         }
         break;
+      case 'discord-issues': {
+        const enabled = value === 'on';
+        store.set('discordAssignedIssues', enabled);
+        discord?.refresh();
+        print(enabled ? 'Discord can display up to five assigned GitHub issue numbers.' : 'Assigned issue numbers are hidden on Discord.');
+        break;
+      }
       case 'volume':
         if (value) {
           const percent = parseVoiceVolume(value);
@@ -1636,6 +1643,28 @@ export async function chat({ welcome = false, project = false } = {}) {
     applicationId: process.env.ECHO_DISCORD_APPLICATION_ID,
     mode: () => store.get('discordActivity'),
     startBridge: startDiscordBridge,
+    shareIssues: () => store.get('discordAssignedIssues') === 'true',
+    loadIssues: async signal => {
+      const repositories = ['cli', 'tower', 'zpm', 'ztick', 'airlock-vault'];
+      const scope = repositories.map(repository => `repo:awf-project/${repository}`).join(' ');
+      const query = `query($search: String!) {
+        search(type: ISSUE, query: $search, first: 50) {
+          nodes {
+            ... on Issue {
+              number
+              linked: closedByPullRequestsReferences(first: 1, includeClosedPrs: true) { totalCount }
+              open: closedByPullRequestsReferences(first: 1, includeClosedPrs: false) { totalCount }
+            }
+          }
+        }
+      }`;
+      const search = `assignee:@me is:issue is:open sort:updated-desc ${scope}`;
+      const { stdout } = await execute('gh', ['api', 'graphql', '-f', `query=${query}`, '-f', `search=${search}`],
+        { signal, timeout: 10_000 });
+      return JSON.parse(stdout).data.search.nodes
+        .filter(issue => Number.isInteger(issue?.linked?.totalCount) && issue.linked.totalCount === issue.open?.totalCount)
+        .map(issue => issue.number);
+    },
     visible: () => {
       try { return Boolean(tmux(['list-clients', '-t', 'echo:', '-F', '#{client_name}']).trim()); }
       catch { return false; }

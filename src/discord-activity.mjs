@@ -36,11 +36,41 @@ export function startDiscordBridge() {
   return child;
 }
 
-export function createDiscordActivity({ applicationId, mode, visible, sockets = socketPaths, interval = 2000, startBridge, keepBridge = () => false }) {
+export function createDiscordActivity({ applicationId, mode, visible, sockets = socketPaths, interval = 2000, startBridge, keepBridge = () => false, shareIssues = () => false, loadIssues, issueInterval = 60_000 }) {
   if (!validDiscordId(applicationId)) return;
   let client;
   let ready = false;
   let published;
+  let issueNumbers = [];
+  let issueRequest;
+  let nextIssueRefresh = 0;
+
+  function clearIssues() {
+    issueRequest?.abort();
+    issueRequest = undefined;
+    issueNumbers = [];
+    nextIssueRefresh = 0;
+  }
+
+  function refreshIssues() {
+    if (!loadIssues || !shareIssues()) return clearIssues();
+    if (issueRequest || Date.now() < nextIssueRefresh) return;
+    const request = new AbortController();
+    issueRequest = request;
+    nextIssueRefresh = Date.now() + issueInterval;
+    void loadIssues(request.signal).then(numbers => {
+      if (!request.signal.aborted) {
+        issueNumbers = [...new Set(numbers.filter(number => Number.isSafeInteger(number) && number > 0))].slice(0, 5);
+      }
+    }).catch(() => {
+      if (!request.signal.aborted) issueNumbers = [];
+    }).finally(() => {
+      if (issueRequest === request) {
+        issueRequest = undefined;
+        refresh();
+      }
+    });
+  }
   const failedSockets = new Set();
   let bridgeError;
   let bridge;
@@ -77,14 +107,14 @@ export function createDiscordActivity({ applicationId, mode, visible, sockets = 
     else terminate();
   }
 
-  function activity(value) {
+  function activity(value, details) {
     return frame(1, {
       cmd: 'SET_ACTIVITY',
       nonce: randomUUID(),
       args: {
         pid: process.pid,
         activity: value ? {
-          details: 'Travaille avec Echo',
+          details,
           ...(value === 'lofi' ? { state: 'Écoute du lo-fi en travaillant' } : {}),
           instance: false,
         } : null,
@@ -93,6 +123,7 @@ export function createDiscordActivity({ applicationId, mode, visible, sockets = 
   }
 
   function stop({ preserveBridge = false } = {}) {
+    clearIssues();
     if (!preserveBridge) stopBridge(ready && published ? client : undefined);
     if (!client) return;
     const connection = client;
@@ -160,10 +191,14 @@ export function createDiscordActivity({ applicationId, mode, visible, sockets = 
     const selected = mode();
     if (!visible()) return stop();
     if (!['work', 'lofi'].includes(selected)) return stop({ preserveBridge: keepBridge() });
+    refreshIssues();
     if (!client) return connect();
-    if (ready && selected !== published) {
-      client.write(activity(selected));
-      published = selected;
+    const numbers = issueNumbers.map(number => `#${number}`).join(' ');
+    const details = numbers ? `Travaille · ${numbers}` : 'Travaille';
+    const signature = JSON.stringify([selected, details]);
+    if (ready && signature !== published) {
+      client.write(activity(selected, details));
+      published = signature;
     }
   }
 
